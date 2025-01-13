@@ -271,35 +271,37 @@
     <script src="https://cdn.auth0.com/js/auth0-spa-js/2.0/auth0-spa-js.production.js" defer></script>
     <script src="script.js" defer></script>
     <script>
-        function openTab(evt, tabName) {
-            var i, tabcontent, tablinks;
-            tabcontent = document.getElementsByClassName("tabcontent");
-            for (i = 0; i < tabcontent.length; i++) {
-                tabcontent[i].style.display = "none";
+        document.addEventListener("DOMContentLoaded", () => {
+            function openTab(evt, tabName) {
+                var i, tabcontent, tablinks;
+                tabcontent = document.getElementsByClassName("tabcontent");
+                for (i = 0; i < tabcontent.length; i++) {
+                    tabcontent[i].style.display = "none";
+                }
+                tablinks = document.getElementsByClassName("tablinks");
+                for (i = 0; i < tablinks.length; i++) {
+                    tablinks[i].className = tablinks[i].className.replace(" active", "");
+                }
+    
+                if (tabName === 'Games') {
+                    displayGamesTab();
+                }
+    
+                if (tabName === 'ModifyGames') {
+                    populateLibraryDropdown();
+                    document.getElementById('bggUsername').value = '';
+                    document.getElementById('searchResults').innerHTML = '';
+                    document.getElementById('bggSearchQuery').value = '';
+                    document.getElementById('libraryResults').innerHTML = '';
+                }
+    
+                document.getElementById(tabName).style.display = "block";
+                evt.currentTarget.className += " active";
             }
-            tablinks = document.getElementsByClassName("tablinks");
-            for (i = 0; i < tablinks.length; i++) {
-                tablinks[i].className = tablinks[i].className.replace(" active", "");
-            }
-
-            if (tabName === 'Games') {
-                displayGamesTab();
-            }
-
-            if (tabName === 'ModifyGames') {
-                populateLibraryDropdown();
-                document.getElementById('bggUsername').value = '';
-                document.getElementById('searchResults').innerHTML = '';
-                document.getElementById('bggSearchQuery').value = '';
-                document.getElementById('libraryResults').innerHTML = '';
-            }
-
-            document.getElementById(tabName).style.display = "block";
-            evt.currentTarget.className += " active";
-        }
-
-        // Get the element with id="defaultOpen" and click on it to open the default tab
-        document.getElementById("defaultOpen").click();
+    
+            // Get the element with id="defaultOpen" and click on it to open the default tab
+            document.getElementById("defaultOpen").click();
+        });
     </script>
 </body>
 </html>
