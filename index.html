@@ -50,6 +50,27 @@
                     max-width: 700px;
                 }
 
+                /* Name box and button on one line, under the label */
+                #changeNameForm {
+                    flex-flow: row wrap;
+                    gap: 0 10px;
+                }
+
+                #changeNameForm label {
+                    width: 100%;
+                    text-align: left;
+                }
+
+                #changeNameForm #accountName {
+                    flex: 1;
+                    margin: 0;
+                }
+
+                #changeNameForm button {
+                    width: auto;
+                    margin: 0;
+                }
+
                 .account-forms {
                     display: flex;
                     gap: 40px;
@@ -166,6 +187,7 @@
             #submitLoginButton,
             #submitSignUpButton,
             #submitForgotPasswordButton,
+            #submitChangeNameButton,
             #submitChangeEmailButton,
             #submitChangePasswordButton {
                 background-color: #4CAF50;
@@ -175,6 +197,7 @@
             #submitLoginButton:hover,
             #submitSignUpButton:hover,
             #submitForgotPasswordButton:hover,
+            #submitChangeNameButton:hover,
             #submitChangeEmailButton:hover,
             #submitChangePasswordButton:hover {
                 background-color: #45a049;
@@ -211,7 +234,8 @@
                 font-size: 20px;
             }
 
-            #signUpName {
+            #signUpName,
+            #accountName {
                 width: 100%;
                 margin: 0 0 15px;
                 font-size: 14px;
@@ -501,6 +525,12 @@
             <div class="modal-content">
                 <span id="closeAccountModal" class="close">&times;</span>
                 <h2>Account Settings</h2>
+                <h3>Change Name</h3>
+                <form id="changeNameForm">
+                    <label for="accountName">Name (shown on your library and picks):</label>
+                    <input type="text" id="accountName" maxlength="40" autocomplete="off" required>
+                    <button id="submitChangeNameButton" type="submit">Save Name</button>
+                </form>
                 <div class="account-forms">
                     <div>
                         <h3>Change Email</h3>
@@ -598,7 +628,7 @@
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.32</span>
+        <span class="app-version">v2.33</span>
     </footer>
 </body>
 </html>
