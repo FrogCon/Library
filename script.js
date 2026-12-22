@@ -741,6 +741,31 @@ function displaySearchResults(data, button) {
     button.scrollIntoView({ behavior: 'smooth' });
 }
 
+// Show only the games that match the filter, and open the sections that have some.
+// Returns how many games are shown.
+function applyGameFilter(gamesDiv, filter, userUID) {
+    let total = 0;
+
+    gamesDiv.querySelectorAll('.owner-games').forEach(section => {
+        let shown = 0;
+        section.querySelectorAll('.result-item').forEach(item => {
+            const pickedBy = (item.dataset.status || '').split(',').filter(Boolean);
+            const matches = filter === 'all'
+                || (filter === 'mine' ? pickedBy.includes(userUID) : pickedBy.length > 0);
+            item.style.display = matches ? '' : 'none';
+            if (matches) shown++;
+        });
+
+        const header = section.previousElementSibling;
+        header.style.display = shown > 0 ? '' : 'none';
+        // "All games" goes back to closed sections, like when the tab opens
+        section.style.display = filter !== 'all' && shown > 0 ? 'block' : 'none';
+        total += shown;
+    });
+
+    return total;
+}
+
 async function displayGamesTab() {
     if (!isLoggedIn()) return;
 
@@ -762,21 +787,20 @@ async function displayGamesTab() {
         var gamesDiv = document.getElementById('Games');
         gamesDiv.innerHTML = '<h1>Make Your Selections</h1>'; // Clear previous content and add title
 
-        // Create checkbox for toggling visibility (same as before)
-        var checkboxDiv = document.createElement('div');
-        checkboxDiv.className = 'checkbox-container';
-        var checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.id = 'showSelected';
-        checkbox.className = 'large-checkbox';
-        checkbox.checked = false;
-        var label = document.createElement('label');
-        label.htmlFor = 'showSelected';
-        label.textContent = ' Only show selected games';
-
-        checkboxDiv.appendChild(checkbox);
-        checkboxDiv.appendChild(label);
-        gamesDiv.appendChild(checkboxDiv);
+        // Create the menu for choosing which games to show
+        const filterDiv = document.createElement('div');
+        filterDiv.className = 'game-filter';
+        const filterLabel = document.createElement('label');
+        filterLabel.htmlFor = 'gameFilter';
+        filterLabel.textContent = 'Show: ';
+        const filterSelect = document.createElement('select');
+        filterSelect.id = 'gameFilter';
+        filterSelect.add(new Option('All games', 'all'));
+        filterSelect.add(new Option('My picks', 'mine'));
+        filterSelect.add(new Option("Everyone's picks", 'anyone'));
+        const filterMessage = document.createElement('p');
+        filterDiv.append(filterLabel, filterSelect, filterMessage);
+        gamesDiv.appendChild(filterDiv);
 
         // Separate shared games from individual ones.
         let sharedGames = allGames.filter(game => game.sharedOwners && game.sharedOwners.length > 1);
@@ -1157,18 +1181,9 @@ async function displayGamesTab() {
 
         hideLoadingOverlay();
 
-        checkbox.addEventListener('change', function() {
-            const allGameItems = document.querySelectorAll('.result-item');
-            allGameItems.forEach(item => {
-                const hasUsers = item.dataset.status && item.dataset.status.trim() !== "";
-                if (this.checked) {
-                    if (!hasUsers) {
-                        item.style.display = 'none';
-                    }
-                } else {
-                    item.style.display = '';
-                }
-            });
+        filterSelect.addEventListener('change', () => {
+            const shown = applyGameFilter(gamesDiv, filterSelect.value, userUID);
+            filterMessage.textContent = shown > 0 ? '' : 'No games to show.';
         });
     } catch (error) {
         console.error("Error fetching all games from Firestore:", error);
@@ -1399,7 +1414,7 @@ function createGameClickHandler(game, resultDiv, userCountIndicator) {
 
 // Make a game tile match game.status
 function showGameStatus(game, resultDiv, userCountIndicator, userUID) {
-    // Read by the "Only show selected games" filter and the thumb icon
+    // Read by applyGameFilter and the thumb icon
     resultDiv.dataset.status = game.status;
     updateInfoIndicator(game, userCountIndicator);
 
