@@ -38,6 +38,18 @@
                 color: #333;
             }
             
+            #accountLink {
+                font-size: 14px;
+                font-weight: normal;
+                color: #0056b3;
+            }
+
+            .form-note {
+                margin: 0 0 15px;
+                font-size: 14px;
+                text-align: left;
+            }
+
             .user-actions button {
                 padding: 10px 15px;
                 border: none;
@@ -137,14 +149,18 @@
             /* Submit button */
             #submitLoginButton,
             #submitSignUpButton,
-            #submitForgotPasswordButton {
+            #submitForgotPasswordButton,
+            #submitChangeEmailButton,
+            #submitChangePasswordButton {
                 background-color: #4CAF50;
                 color: white;
             }
             
             #submitLoginButton:hover,
             #submitSignUpButton:hover,
-            #submitForgotPasswordButton:hover {
+            #submitForgotPasswordButton:hover,
+            #submitChangeEmailButton:hover,
+            #submitChangePasswordButton:hover {
                 background-color: #45a049;
             }
             
@@ -392,6 +408,7 @@
         <div id="userBar" class="user-bar">
             <div class="user-info">
                 <span id="userStatus">Not Logged In</span>
+                <a href="#" id="accountLink" style="display: none;">Account settings</a>
             </div>
             <div class="user-actions">
                 <button id="loginButton">Login</button>
@@ -438,8 +455,9 @@
                     <input type="text" id="signUpName" placeholder="Enter your name" maxlength="40"><br><br>
 
                     <label for="signUpEmail">Email:</label><br>
-                    <input type="email" id="signUpEmail" placeholder="Enter your email"><br><br>
-        
+                    <input type="email" id="signUpEmail" placeholder="Enter your email">
+                    <p class="form-note">Use a personal email you'll keep, not a school or work one. You'll need it if you forget your password.</p>
+
                     <label for="signUpPassword">Password:</label><br>
                     <input type="password" id="signUpPassword" placeholder="Enter your password"><br><br>
         
@@ -459,6 +477,33 @@
                     <label for="forgotPasswordEmail">Email:</label><br>
                     <input type="email" id="forgotPasswordEmail" placeholder="Enter your email"><br><br>
                     <button id="submitForgotPasswordButton" type="submit">Send Reset Link</button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Account Modal -->
+        <div id="accountModal" class="modal">
+            <div class="modal-content">
+                <span id="closeAccountModal" class="close">&times;</span>
+                <h2>Account Settings</h2>
+                <h3>Change Email</h3>
+                <form id="changeEmailForm">
+                    <p class="form-note">We'll send a link to your new email. Your email only changes once you click it.</p>
+                    <label for="newEmail">New email:</label>
+                    <input type="email" id="newEmail" autocomplete="email" required>
+                    <label for="emailCurrentPassword">Current password:</label>
+                    <input type="password" id="emailCurrentPassword" autocomplete="current-password" required>
+                    <button id="submitChangeEmailButton" type="submit">Send Link</button>
+                </form>
+                <h3>Change Password</h3>
+                <form id="changePasswordForm">
+                    <label for="passwordCurrentPassword">Current password:</label>
+                    <input type="password" id="passwordCurrentPassword" autocomplete="current-password" required>
+                    <label for="newPassword">New password:</label>
+                    <input type="password" id="newPassword" autocomplete="new-password" required>
+                    <label for="confirmNewPassword">Confirm new password:</label>
+                    <input type="password" id="confirmNewPassword" autocomplete="new-password" required>
+                    <button id="submitChangePasswordButton" type="submit">Change Password</button>
                 </form>
             </div>
         </div>
@@ -532,7 +577,7 @@
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.30</span>
+        <span class="app-version">v2.31</span>
     </footer>
 </body>
 </html>
