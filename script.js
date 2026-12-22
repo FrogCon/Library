@@ -655,7 +655,7 @@ function showImportSummary(statusDiv, groups) {
         const summary = document.createElement('summary');
         summary.textContent = `${title}: ${games.length}`;
         const list = document.createElement('ul');
-        games.map(game => game.name).sort((a, b) => a.localeCompare(b)).forEach(name => {
+        games.map(getGameLabel).sort((a, b) => a.localeCompare(b)).forEach(name => {
             const item = document.createElement('li');
             item.textContent = name;
             list.appendChild(item);
@@ -669,15 +669,34 @@ function showImportSummary(statusDiv, groups) {
     }
 }
 
+// Imports before v2.27 could save a nameless entry with ID 0, which isn't a game
+function isBlankEntry(game) {
+    return !game.objectId;
+}
+
+function getGameLabel(game) {
+    return isBlankEntry(game) ? '(Blank entry, not a real game)' : game.name;
+}
+
 // Ask once about all the games that aren't in the imported collection
 function confirmRemovals(games) {
+    const blankEntries = games.filter(isBlankEntry);
+    const realGames = games.filter(game => !isBlankEntry(game));
+    const blankNote = "Your library has a blank entry left behind by an old import. " +
+        "It is not a real game and is safe to remove.";
+
+    if (realGames.length === 0) {
+        return confirm(`${blankNote}\n\nOK = remove it\nCancel = keep it`);
+    }
+
     const maxNames = 15; // Keeps the popup short enough to read
-    let names = games.slice(0, maxNames).map(game => game.name).join('\n');
-    if (games.length > maxNames) {
-        names += `\n...and ${games.length - maxNames} more`;
+    let names = realGames.slice(0, maxNames).map(game => game.name).join('\n');
+    if (realGames.length > maxNames) {
+        names += `\n...and ${realGames.length - maxNames} more`;
     }
     return confirm(
-        `${games.length} game(s) in your library are not in this BGG collection:\n\n${names}\n\n` +
+        `${realGames.length} game(s) in your library are not in this BGG collection:\n\n${names}\n\n` +
+        (blankEntries.length > 0 ? `${blankNote}\n\n` : '') +
         "OK = remove them all from your library\nCancel = keep them all"
     );
 }
@@ -1557,7 +1576,7 @@ async function searchLibrary(button) {
                 thumbnailImg.className = 'thumbnail-img';
 
                 const nameDiv = document.createElement('div');
-                nameDiv.textContent = game.name;
+                nameDiv.textContent = getGameLabel(game);
                 nameDiv.className = 'game-name';
 
                 // Attach the remove user-ownership click handler
@@ -1636,13 +1655,13 @@ function createRemoveClickHandler(game, resultDiv) {
     if (!isLoggedIn()) return;
     
     return async function() {
-        if (!confirm(`Remove "${game.name}" from your library?`)) return;
+        if (!confirm(`Remove "${getGameLabel(game)}" from your library?`)) return;
 
         try {
             await removeGame(game);
         } catch (error) {
             console.error("Error removing game:", error);
-            alert(`"${game.name}" was not removed. Please try again.`);
+            alert(`"${getGameLabel(game)}" was not removed. Please try again.`);
             return;
         }
 
