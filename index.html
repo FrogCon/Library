@@ -500,9 +500,8 @@
         </div>
 
     <script type="module">
-        // Import the functions you need from the SDKs
+        // Import Firebase
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
-        import { getAuth, createUserWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
     
         // Your web app's Firebase configuration
         const firebaseConfig = {
@@ -516,26 +515,14 @@
         };
     
         // Initialize Firebase
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-    
-        // Sign-Up Function
-        function signUp(email, password) {
-            createUserWithEmailAndPassword(auth, email, password)
-                .then(userCredential => {
-                    console.log("User signed up");
-                })
-                .catch(error => {
-                    console.error("Error during signup:", error.message);
-                });
-        }
+        initializeApp(firebaseConfig);
     </script>
     <script type="module" src="script.js"></script>
     <footer class="bgg-footer">
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.28</span>
+        <span class="app-version">v2.29</span>
     </footer>
 </body>
 </html>
