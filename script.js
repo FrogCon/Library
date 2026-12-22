@@ -654,17 +654,21 @@ async function syncMyCopies(allGames, userUID) {
     await Promise.all(updates);
 }
 
-// Returns the game's thumbnail URL, or a placeholder if there isn't one
-async function fetchThumbnail(gameId) {
+// Fetch the thumbnails for up to 20 games in one request.
+// Returns a Map of game ID -> thumbnail URL, without games that have none.
+async function fetchThumbnails(gameIds) {
+    const thumbnails = new Map();
     try {
-        const response = await fetchFromBGG(`${BGG_DETAILS_URL}?id=${gameId}`);
+        const response = await fetchFromBGG(`${BGG_DETAILS_URL}?id=${gameIds.join(',')}`);
         const data = new DOMParser().parseFromString(await response.text(), "text/xml");
-        const thumbnail = data.getElementsByTagName('thumbnail')[0];
-        if (thumbnail) return thumbnail.textContent;
+        for (const item of data.documentElement.children) {
+            const thumbnail = item.getElementsByTagName('thumbnail')[0];
+            if (thumbnail) thumbnails.set(item.getAttribute('id'), thumbnail.textContent);
+        }
     } catch (error) {
-        console.error('Error fetching game details:', error);
+        console.error('Error fetching thumbnails:', error);
     }
-    return './no-image.png';
+    return thumbnails;
 }
 
 async function searchGames(button) {
@@ -723,7 +727,10 @@ function displaySearchResults(data, button) {
     rowDiv.className = 'result-row';
     resultsDiv.appendChild(rowDiv);
 
-    for (var i = 0; i < Math.min(items.length, maxItemsToShow); i++) {
+    const shownItems = items.slice(0, maxItemsToShow);
+    const thumbnailsPromise = fetchThumbnails(shownItems.map(item => item.getAttribute('id')));
+
+    for (var i = 0; i < shownItems.length; i++) {
         var objectId = items[i].getAttribute('id');
         var name = items[i].getElementsByTagName('name')[0].getAttribute('value');
 
@@ -744,9 +751,12 @@ function displaySearchResults(data, button) {
         var status = [];
 	    var newGame = 'Y';
 
-        // Fetch and display the thumbnail
+        // Display the thumbnail once it's loaded
         const image = thumbnailImg;
-        const thumbnailPromise = fetchThumbnail(objectId);
+        const gameId = objectId;
+        const thumbnailPromise = thumbnailsPromise.then(
+            thumbnails => thumbnails.get(gameId) || './no-image.png'
+        );
         thumbnailPromise.then(url => { image.src = url; });
 
         // Setup click event

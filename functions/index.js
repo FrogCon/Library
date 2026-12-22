@@ -80,7 +80,7 @@ export const getBGGCollection = onLoggedInRequest(async (req, res) => {
   try {
     const url =
       `https://boardgamegeek.com/xmlapi2/collection` +
-      `?username=${encodeURIComponent(username)}&own=1&version=1`;
+      `?username=${encodeURIComponent(username)}&own=1`;
 
     console.log("Fetching BGG URL:", url);
 
@@ -136,18 +136,16 @@ export const searchBGGGames = onLoggedInRequest(async (req, res) => {
 });
 
 /**
- * GET /getBGGGameDetails?id=XXXX
+ * GET /getBGGGameDetails?id=XXXX or ?id=XXXX,YYYY,ZZZZ (up to 20, BGG's limit)
  */
 export const getBGGGameDetails = onLoggedInRequest(async (req, res) => {
   const id = req.query.id;
-  if (!id) {
-    return res.status(400).send("Missing id");
+  if (!/^\d+(,\d+){0,19}$/.test(id)) {
+    return res.status(400).send("Missing or invalid id");
   }
 
   try {
-    const url =
-      `https://boardgamegeek.com/xmlapi2/thing` +
-      `?id=${encodeURIComponent(id)}&versions=1`;
+    const url = `https://boardgamegeek.com/xmlapi2/thing?id=${id}`;
 
     const xml = await fetchBGG(url);
     res.set("Content-Type", "text/xml");
