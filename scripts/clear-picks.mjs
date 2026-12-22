@@ -7,20 +7,9 @@
 //
 // KEY.json is a service account key from the Firebase console. Keep it private.
 import { readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { connect, getFirestore, FieldValue, stop } from "./connect.mjs";
 
-const PROJECT_ID = "frogcon-a9770";
 const BATCH_SIZE = 400; // Firestore allows 500 changes at a time
-
-// Uses the packages already installed for the functions
-const require = createRequire(new URL("../functions/package.json", import.meta.url));
-const { initializeApp, cert } = require("firebase-admin/app");
-const { getFirestore, FieldValue } = require("firebase-admin/firestore");
-
-function stop(message) {
-  console.error(message);
-  process.exit(1);
-}
 
 const [keyFile, mode, backupFile, ...extra] = process.argv.slice(2);
 const validMode = mode === undefined
@@ -30,11 +19,7 @@ if (!keyFile || keyFile.startsWith("--") || !validMode || extra.length > 0) {
   stop("Usage: node scripts/clear-picks.mjs KEY.json [--clear | --restore BACKUP.json]");
 }
 
-const key = JSON.parse(readFileSync(keyFile, "utf8"));
-if (key.project_id !== PROJECT_ID) {
-  stop(`This key is for "${key.project_id}", not "${PROJECT_ID}". Nothing was changed.`);
-}
-initializeApp({ credential: cert(key), projectId: PROJECT_ID });
+connect(keyFile);
 const db = getFirestore();
 
 // Every game that has at least one pick, including inactive users' games

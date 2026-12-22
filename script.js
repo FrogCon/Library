@@ -28,7 +28,7 @@ const FROGCON_END_DATES = ["2026-02-01", "2027-01-31"];
 const NEW_BADGE_DAYS = 30;
 
 // Import Firebase modules
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, verifyBeforeUpdateEmail, updatePassword } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
 import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Get references to Firebase services
@@ -122,11 +122,14 @@ onAuthStateChanged(auth, (user) => {
         userStatus.textContent = user.email;
         loginButton.style.display = "none";
         logoutButton.style.display = "block";
+        accountLink.style.display = "block";
     } else {
         // User is not logged in
         userStatus.textContent = "Not Logged In";
         loginButton.style.display = "block";
         logoutButton.style.display = "none";
+        accountLink.style.display = "none";
+        closeAccountModal();
     }
 
     // Call the appropriate function for the active tab
@@ -276,6 +279,91 @@ document.getElementById("signUpForm").addEventListener("submit", (event) => {
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
+});
+
+// === Account Settings ===
+const accountModal = document.getElementById("accountModal");
+const changeEmailForm = document.getElementById("changeEmailForm");
+const changePasswordForm = document.getElementById("changePasswordForm");
+
+function closeAccountModal() {
+    accountModal.style.display = "none";
+    changeEmailForm.reset();
+    changePasswordForm.reset();
+}
+
+document.getElementById("accountLink").addEventListener("click", (event) => {
+    event.preventDefault();
+    accountModal.style.display = "block";
+});
+document.getElementById("closeAccountModal").addEventListener("click", closeAccountModal);
+window.addEventListener("click", (event) => {
+    if (event.target === accountModal) closeAccountModal();
+});
+
+// Check the current password, so nobody can take over an account that was left logged in
+function checkCurrentPassword(password) {
+    const user = auth.currentUser;
+    return reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+}
+
+const ACCOUNT_ERRORS = {
+    "auth/invalid-credential": "Your current password isn't right.",
+    "auth/wrong-password": "Your current password isn't right.",
+    "auth/invalid-login-credentials": "Your current password isn't right.",
+    "auth/invalid-email": "That email address isn't valid.",
+    "auth/invalid-new-email": "That email address isn't valid.",
+    "auth/email-already-in-use": "That email can't be used. Please try a different one.",
+    "auth/weak-password": "Please choose a longer password, with at least 6 characters.",
+    "auth/password-does-not-meet-requirements": "Please choose a stronger password.",
+    "auth/too-many-requests": "Too many attempts. Please wait a few minutes and try again."
+};
+
+// Run an account change with its button disabled, and explain any problem
+async function submitAccountForm(form, change) {
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+        await change();
+        closeAccountModal();
+    } catch (error) {
+        console.error("Error changing account:", error.code || error.message);
+        alert(ACCOUNT_ERRORS[error.code] || "Something went wrong, and nothing was changed. Please try again.");
+    } finally {
+        button.disabled = false;
+    }
+}
+
+changeEmailForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const newEmail = document.getElementById("newEmail").value.trim();
+
+    if (newEmail.toLowerCase() === auth.currentUser.email.toLowerCase()) {
+        alert("That's already your email.");
+        return;
+    }
+
+    submitAccountForm(changeEmailForm, async () => {
+        await checkCurrentPassword(document.getElementById("emailCurrentPassword").value);
+        await verifyBeforeUpdateEmail(auth.currentUser, newEmail);
+        alert(`Check ${newEmail} for a link, including the spam folder. After you click it, log in with your new email. Until then, keep using your old one.`);
+    });
+});
+
+changePasswordForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const newPassword = document.getElementById("newPassword").value;
+
+    if (newPassword !== document.getElementById("confirmNewPassword").value) {
+        alert("New passwords do not match!");
+        return;
+    }
+
+    submitAccountForm(changePasswordForm, async () => {
+        await checkCurrentPassword(document.getElementById("passwordCurrentPassword").value);
+        await updatePassword(auth.currentUser, newPassword);
+        alert("Your password has been changed.");
+    });
 });
 
 // Define Library functions

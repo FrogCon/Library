@@ -101,6 +101,26 @@ Never put the token in this repo.
 
 **Opening a function's address directly says "Please log in".** That's correct. The functions only answer people logged in to the site.
 
+## Helping people log in
+
+- **Forgot their password:** they use "Forgot your password?" on the site.
+- **Losing their email, but can still log in:** they click "Account settings" under their email and change it themselves.
+- **Forgot which email they used, or locked out without their email:** use the script below. First confirm who they are in person or by phone, because whoever controls the new email controls the account.
+
+Create a key as described in "Clearing picks", then look someone up by the name they use on the site:
+
+```bash
+node scripts/user-email.mjs PATH-TO-KEY.json --find "NAME"
+```
+
+To change their login email:
+
+```bash
+node scripts/user-email.mjs PATH-TO-KEY.json --change OLD-EMAIL NEW-EMAIL
+```
+
+Then ask them to use "Forgot your password?" with the new email. Delete the key when you're done.
+
 ## How the data is stored
 
 - `users/{uid}`: `libraryName` (the name others see), `isActive` and `role`.
