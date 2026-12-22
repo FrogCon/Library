@@ -20,7 +20,33 @@ The Firebase project is `frogcon-a9770`. It must be on the **Blaze** plan, or th
 1. In `index.html`, update the year, dates and times on the home page. This repo is public, so don't add the street address.
 2. In `script.js`, add the new end date to `FROGCON_END_DATES`. "New" badges are cleared 30 days after each date.
 3. In the Firebase console, under Firestore → `users`, set `isActive` to `false` for anyone not coming, and `true` for anyone returning. First ask the other owners of their games to open the Games tab, so picks are copied to their own copies.
-4. Test on the live site: log in, search for a game, import a collection, and pick a game.
+4. Clear last year's picks (see below).
+5. Test on the live site: log in, search for a game, import a collection, and pick a game.
+
+### Clearing picks
+
+Do this before people start picking for the new year. It needs the setup under "Publishing changes", and `npm --prefix functions ci` run first.
+
+1. In the Firebase console, open Project settings → Service accounts and click **Generate new private key**. Save it **outside** this folder. Anyone with this file has full access to the database.
+2. From inside the `Library` folder, preview what will be cleared:
+
+   ```bash
+   node scripts/clear-picks.mjs PATH-TO-KEY.json
+   ```
+
+3. Clear the picks. This saves a backup file first:
+
+   ```bash
+   node scripts/clear-picks.mjs PATH-TO-KEY.json --clear
+   ```
+
+4. Check the site, then delete the key file. Also delete the key itself in the Google Cloud console, under IAM & Admin → Service Accounts → Keys.
+
+To undo it, before deleting the key:
+
+```bash
+node scripts/clear-picks.mjs PATH-TO-KEY.json --restore BACKUP-FILE.json
+```
 
 ## Publishing changes
 

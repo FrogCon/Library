@@ -67,3 +67,7 @@ node_modules/
 
 # dataconnect generated files
 .dataconnect
+
+# Never commit these: private keys and backups of picks
+*firebase-adminsdk*.json
+picks-backup-*.json
