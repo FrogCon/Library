@@ -11,16 +11,18 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == uid;
     }
 
-    // Profiles. People can only set their own name; isActive and role are
-    // changed in the Firebase console.
+    // Profiles. People can only set their own name and whether their games are
+    // hidden; isActive and role are changed in the Firebase console.
     match /users/{uid} {
       allow read: if signedIn();
       allow create: if isMe(uid)
-        && request.resource.data.keys().hasOnly(['libraryName', 'isActive', 'role'])
+        && request.resource.data.keys().hasOnly(['libraryName', 'gamesHidden', 'isActive', 'role'])
+        && request.resource.data.get('gamesHidden', false) is bool
         && request.resource.data.get('isActive', true) == true
         && request.resource.data.get('role', 'user') == 'user';
       allow update: if isMe(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['libraryName']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['libraryName', 'gamesHidden'])
+        && request.resource.data.get('gamesHidden', false) is bool;
     }
 
     function picks(data) {

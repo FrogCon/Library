@@ -81,6 +81,31 @@
                 }
             }
 
+            .hide-games {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                margin: 12px 0;
+                text-align: left;
+                cursor: pointer;
+            }
+
+            .hide-games input {
+                flex-shrink: 0;
+                width: 20px;
+                height: 20px;
+                margin: 0;
+            }
+
+            .hidden-notice {
+                margin: 0 20px 20px;
+                padding: 10px;
+                border-radius: 8px;
+                background-color: #fff3cd;
+                color: black;
+                text-shadow: none;
+            }
+
             .form-note {
                 margin: 0 0 15px;
                 font-size: 14px;
@@ -525,12 +550,16 @@
             <div class="modal-content">
                 <span id="closeAccountModal" class="close">&times;</span>
                 <h2>Account Settings</h2>
-                <h3>Change Name</h3>
+                <h3>Your Library</h3>
                 <form id="changeNameForm">
                     <label for="accountName">Name (shown on your library and picks):</label>
                     <input type="text" id="accountName" maxlength="40" autocomplete="off" required>
                     <button id="submitChangeNameButton" type="submit">Save Name</button>
                 </form>
+                <label class="hide-games">
+                    <input type="checkbox" id="hideGames">
+                    Hide my games from everyone (for example, if you can't come this year)
+                </label>
                 <div class="account-forms">
                     <div>
                         <h3>Change Email</h3>
@@ -628,7 +657,7 @@
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.33</span>
+        <span class="app-version">v2.34</span>
     </footer>
 </body>
 </html>

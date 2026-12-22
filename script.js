@@ -18,6 +18,7 @@ let gamesLoadedAt = 0; // 0 = load again next time
 let gamesLoadedFor = null; // UID of the user they were loaded for
 let libraryChanges = 0; // Counts changes, to spot one made during a load
 const userNames = new Map(); // UID -> library name
+let myGamesHidden = false; // Whether this user has hidden their own games
 
 let loginChecked = false; // True once Firebase knows if the user is logged in
 const MAX_COLLECTION_ATTEMPTS = 3;
@@ -297,23 +298,53 @@ function closeAccountModal() {
 document.getElementById("accountLink").addEventListener("click", (event) => {
     event.preventDefault();
     accountModal.style.display = "block";
-    showCurrentName();
+    showProfile();
 });
 document.getElementById("closeAccountModal").addEventListener("click", closeAccountModal);
 window.addEventListener("click", (event) => {
     if (event.target === accountModal) closeAccountModal();
 });
 
-async function showCurrentName() {
+const hideGamesCheckbox = document.getElementById("hideGames");
+
+async function showProfile() {
     const nameInput = document.getElementById("accountName");
+    hideGamesCheckbox.disabled = true; // Until the saved setting is known
     try {
         const userDoc = await getDoc(doc(db, "users", auth.currentUser.uid));
+        const profile = userDoc.data() || {};
         // Don't replace anything typed while this was loading
-        if (!nameInput.value) nameInput.value = userDoc.data()?.libraryName || "";
+        if (!nameInput.value) nameInput.value = profile.libraryName || "";
+        hideGamesCheckbox.checked = profile.gamesHidden === true;
+        hideGamesCheckbox.disabled = false;
     } catch (error) {
-        console.error("Error loading name:", error);
+        console.error("Error loading profile:", error);
     }
 }
+
+// Save a change to this user's profile and show it on the Games tab
+async function saveProfile(changes) {
+    await setDoc(doc(db, "users", auth.currentUser.uid), changes, { merge: true });
+    markGamesChanged();
+    if (activeTab === "Games") displayGamesTab();
+}
+
+hideGamesCheckbox.addEventListener("change", async () => {
+    const gamesHidden = hideGamesCheckbox.checked;
+    hideGamesCheckbox.disabled = true;
+    try {
+        await saveProfile({ gamesHidden });
+        alert(gamesHidden
+            ? "Your games are now hidden from everyone. Nothing was deleted."
+            : "Your games are showing again.");
+    } catch (error) {
+        console.error("Error hiding or showing games:", error);
+        hideGamesCheckbox.checked = !gamesHidden;
+        alert("Something went wrong, and nothing was changed. Please try again.");
+    } finally {
+        hideGamesCheckbox.disabled = false;
+    }
+});
 
 changeNameForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -325,9 +356,7 @@ changeNameForm.addEventListener("submit", (event) => {
     }
 
     submitAccountForm(changeNameForm, async () => {
-        await setDoc(doc(db, "users", auth.currentUser.uid), { libraryName }, { merge: true });
-        markGamesChanged();
-        if (activeTab === "Games") displayGamesTab();
+        await saveProfile({ libraryName });
         alert("Your name has been changed.");
     });
 });
@@ -670,6 +699,11 @@ function markGamesChanged() {
     gamesLoadedAt = 0;
 }
 
+// isActive is set by the organizer, gamesHidden by the user in their account settings
+function areGamesShown(userData) {
+    return userData.isActive !== false && userData.gamesHidden !== true;
+}
+
 async function fetchAllGames() {
     const newBadgeCutoff = getNewBadgeCutoff();
 
@@ -680,17 +714,19 @@ async function fetchAllGames() {
   
     usersSnap.docs.forEach(userDoc => userNames.set(userDoc.id, userDoc.data().libraryName));
 
-    // Load every active user's top-level collection at the same time
-    const activeUsers = usersSnap.docs.filter(userDoc => userDoc.data().isActive !== false);
-    const gameSnaps = await Promise.all(
-      activeUsers.map(userDoc => getDocs(collection(db, userDoc.id)))
-    );
+    // Load every user's top-level collection at the same time
+    const libraries = await Promise.all(usersSnap.docs.map(async userDoc => ({
+        userDoc,
+        gamesSnap: await getDocs(collection(db, userDoc.id))
+    })));
+    const visible = libraries.filter(({ userDoc }) => areGamesShown(userDoc.data()));
+    const hidden = libraries.filter(({ userDoc }) => !areGamesShown(userDoc.data()));
 
-    activeUsers.forEach((userDoc, index) => {
+    visible.forEach(({ userDoc, gamesSnap }) => {
       const userUID = userDoc.id;
       const libraryName = userDoc.data().libraryName || "(No Library Name)";
 
-      gameSnaps[index].forEach(gameDoc => {
+      gamesSnap.forEach(gameDoc => {
         const gData = gameDoc.data();
         // Save additional info for grouping later
         gData.ownerUID = userUID;
@@ -720,6 +756,23 @@ async function fetchAllGames() {
           
       });
     });
+
+    // Hidden owners aren't listed, but picks on their copies of a shared game
+    // still count, and are kept up to date for when they're shown again
+    hidden.forEach(({ userDoc, gamesSnap }) => {
+        gamesSnap.forEach(gameDoc => {
+            const { objectId, status: savedStatus } = gameDoc.data();
+            const game = gameMap.get(objectId);
+            if (!game) return;
+            const status = Array.isArray(savedStatus) ? savedStatus : [];
+            game.status = [...new Set([...game.status, ...status])];
+            game.copies.push({ ownerUID: userDoc.id, docName: gameDoc.id, status });
+        });
+    });
+
+    const me = usersSnap.docs.find(userDoc => userDoc.id === auth.currentUser?.uid);
+    myGamesHidden = me?.data().gamesHidden === true;
+
     // Return as an array
     return Array.from(gameMap.values());
 }  
@@ -732,8 +785,6 @@ async function fetchExistingPicks(objectIds) {
     const lookups = [];
 
     for (const userDoc of usersSnap.docs) {
-        if (userDoc.data().isActive === false) continue;
-
         // Firestore allows at most 30 values in an "in" query
         for (let i = 0; i < objectIds.length; i += 30) {
             lookups.push(getDocs(query(
@@ -974,6 +1025,13 @@ async function displayGamesTab() {
             console.error("Error syncing picks to your copies:", err));
         var gamesDiv = document.getElementById('Games');
         gamesDiv.innerHTML = '<h1>Make Your Selections</h1>'; // Clear previous content and add title
+
+        if (myGamesHidden) {
+            const notice = document.createElement('p');
+            notice.className = 'hidden-notice';
+            notice.textContent = 'Your games are hidden from everyone. You can show them again in Account settings.';
+            gamesDiv.appendChild(notice);
+        }
 
         // Create the menu for choosing which games to show
         const filterDiv = document.createElement('div');
