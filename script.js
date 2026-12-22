@@ -518,9 +518,16 @@ async function getCollection() {
     statusDiv.textContent = 'Fetching Library...';
 
     try {
-        const data = await fetchCollection(username, statusDiv);
-        if (data && auth.currentUser) {
-            await prepareData(data);
+        const includeExpansions = document.getElementById('includeExpansions').checked;
+        const games = await fetchCollection(username, statusDiv, includeExpansions ? '' : 'exclude');
+        if (games && games.length === 0) {
+            statusDiv.textContent = "No games are marked as owned in that BGG collection.";
+        } else if (games && auth.currentUser) {
+            // Only needed to tell expansions apart from games that left the collection
+            const fetchExpansions = () => includeExpansions
+                ? []
+                : fetchCollection(username, statusDiv, 'only');
+            await importCollection(games, fetchExpansions);
         }
     } catch (error) {
         console.error(error);
@@ -530,11 +537,13 @@ async function getCollection() {
     }
 }
 
-// Returns the collection XML, or null after telling the user why there is none.
+// Returns the games in a collection, or null after telling the user what went wrong.
+// expansions: '' = include them, 'exclude' = leave them out, 'only' = nothing else.
 // BGG prepares collections in the background, so it may need a few tries.
-async function fetchCollection(username, statusDiv) {
+async function fetchCollection(username, statusDiv, expansions) {
     for (let attempt = 1; attempt <= MAX_COLLECTION_ATTEMPTS; attempt++) {
-        const response = await fetchFromBGG(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`);
+        const response = await fetchFromBGG(
+            `${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}&expansions=${expansions}`);
         if (!response.ok) throw new Error(`Collection request failed: ${response.status}`);
         const data = new DOMParser().parseFromString(await response.text(), "text/xml");
 
@@ -542,11 +551,7 @@ async function fetchCollection(username, statusDiv) {
             statusDiv.textContent = "BGG couldn't find that collection. Please check your username.";
             return null;
         }
-        if (data.getElementsByTagName('item').length > 0) return data;
-        if (data.getElementsByTagName('items').length > 0) {
-            statusDiv.textContent = "No games are marked as owned in that BGG collection.";
-            return null;
-        }
+        if (data.getElementsByTagName('items').length > 0) return parseCollection(data);
 
         if (attempt < MAX_COLLECTION_ATTEMPTS) {
             statusDiv.textContent =
@@ -559,12 +564,8 @@ async function fetchCollection(username, statusDiv) {
     return null;
 }
 
-async function prepareData(data) {
-    const statusDiv = document.getElementById('statusMessage');
-    statusDiv.innerHTML = 'Sorting Library...';
-
-    // 1) Build extractedData from BGG XML
-    const extractedData = [];
+function parseCollection(data) {
+    const games = [];
     const seenIds = new Set(); // BGG lists a game once per copy owned
 
     for (const item of data.getElementsByTagName('item')) {
@@ -575,7 +576,7 @@ async function prepareData(data) {
 
       const thumbnailElement = item.getElementsByTagName('thumbnail')[0];
 
-      extractedData.push({
+      games.push({
         name: item.getElementsByTagName('name')[0].textContent,
         objectId,
         thumbnail: thumbnailElement ? thumbnailElement.textContent : './no-image.png',
@@ -583,6 +584,12 @@ async function prepareData(data) {
         newGame: 'Y'
       });
     }
+
+    return games;
+}
+
+async function importCollection(extractedData, fetchExpansions) {
+    const statusDiv = document.getElementById('statusMessage');
 
     // Show the first 10 game names for confirmation
     const firstSet = extractedData.slice(0, 10).map(g => g.name).join('\n');
@@ -594,18 +601,35 @@ async function prepareData(data) {
       return;
     }
   
-    // 2) If confirmed, fetch user's Firestore games (via UID)
+    // 1) If confirmed, fetch user's Firestore games (via UID)
     statusDiv.innerHTML = 'Loading Library...';
   
     const existingGames = await fetchUserGames();
     await ensureLibraryName();
 
-    // 3) Offer to remove existing games that aren't in the collection
+    // 2) Find existing games that aren't in the collection
     const newObjectIds = extractedData.map(g => g.objectId);
     const missingGames = existingGames.filter(g => !newObjectIds.includes(g.objectId));
-    const remove = missingGames.length > 0 && confirmRemovals(missingGames);
 
-    // 4) Find the games that the user doesn't already own
+    // Some may be expansions, which are in the collection but weren't wanted
+    let ownedExpansions = [];
+    if (missingGames.some(g => !isBlankEntry(g))) {
+        statusDiv.textContent = 'Checking for expansions...';
+        const expansions = await fetchExpansions();
+        if (!expansions) return;
+        const expansionIds = new Set(expansions.map(g => g.objectId));
+        ownedExpansions = missingGames.filter(g => expansionIds.has(g.objectId));
+    }
+    const otherMissing = missingGames.filter(g => !ownedExpansions.includes(g));
+
+    const removeExpansions = ownedExpansions.length > 0 && confirmExpansionRemovals(ownedExpansions);
+    const removeMissing = otherMissing.length > 0 && confirmRemovals(otherMissing);
+    const gamesToRemove = [
+        ...(removeExpansions ? ownedExpansions : []),
+        ...(removeMissing ? otherMissing : [])
+    ];
+
+    // 3) Find the games that the user doesn't already own
     const existingObjectIds = existingGames.map(g => g.objectId);
     const newGames = extractedData.filter(g => !existingObjectIds.includes(g.objectId));
 
@@ -614,13 +638,14 @@ async function prepareData(data) {
         ? await fetchExistingPicks(newGames.map(g => g.objectId))
         : new Map();
 
-    const removals = await runForEach(remove ? missingGames : [], removeGame);
+    const removals = await runForEach(gamesToRemove, removeGame);
     const additions = await runForEach(newGames, g =>
         addGame({ ...g, status: picks.get(g.objectId) }));
 
     showImportSummary(statusDiv, {
         'Removed': removals.done,
-        'Not in your BGG collection, but kept': remove ? [] : missingGames,
+        'Not in your BGG collection, but kept': removeMissing ? [] : otherMissing,
+        'Expansions kept': removeExpansions ? [] : ownedExpansions,
         'Could not be removed': removals.failed,
         'Added': additions.done,
         'Could not be added': additions.failed
@@ -678,6 +703,24 @@ function getGameLabel(game) {
     return isBlankEntry(game) ? '(Blank entry, not a real game)' : game.name;
 }
 
+// Game names for a popup, one per line
+function listNames(games) {
+    const maxNames = 15; // Keeps the popup short enough to read
+    const names = games.slice(0, maxNames).map(game => game.name);
+    if (games.length > maxNames) {
+        names.push(`...and ${games.length - maxNames} more`);
+    }
+    return names.join('\n');
+}
+
+function confirmExpansionRemovals(expansions) {
+    return confirm(
+        `This import leaves out expansions, but ${expansions.length} expansion(s) are already in your library:\n\n` +
+        `${listNames(expansions)}\n\n` +
+        "OK = remove these expansions\nCancel = keep them"
+    );
+}
+
 // Ask once about all the games that aren't in the imported collection
 function confirmRemovals(games) {
     const blankEntries = games.filter(isBlankEntry);
@@ -689,13 +732,8 @@ function confirmRemovals(games) {
         return confirm(`${blankNote}\n\nOK = remove it\nCancel = keep it`);
     }
 
-    const maxNames = 15; // Keeps the popup short enough to read
-    let names = realGames.slice(0, maxNames).map(game => game.name).join('\n');
-    if (realGames.length > maxNames) {
-        names += `\n...and ${realGames.length - maxNames} more`;
-    }
     return confirm(
-        `${realGames.length} game(s) in your library are not in this BGG collection:\n\n${names}\n\n` +
+        `${realGames.length} game(s) in your library are not in this BGG collection:\n\n${listNames(realGames)}\n\n` +
         (blankEntries.length > 0 ? `${blankNote}\n\n` : '') +
         "OK = remove them all from your library\nCancel = keep them all"
     );
