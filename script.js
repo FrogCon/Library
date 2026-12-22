@@ -11,6 +11,7 @@ const signUpButton = document.getElementById("signUpButton");
 const loginButton = document.getElementById("loginButton");
 const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
+let loginChecked = false; // True once Firebase knows if the user is logged in
 const MAX_COLLECTION_ATTEMPTS = 3;
 
 // Last day of each Frog Con. Add the new date every year: "New" badges are
@@ -105,6 +106,8 @@ logoutButton.addEventListener("click", () => {
 
 // Monitor User State
 onAuthStateChanged(auth, (user) => {
+    loginChecked = true;
+
     if (user) {
         // User is logged in
         userStatus.textContent = user.email;
@@ -294,7 +297,8 @@ function openTab(evt, tabName) {
         tablinks[i].className = tablinks[i].className.replace(" active", "");
     }
 
-    if (tabName === 'Games') {
+    // Before the login check finishes, onAuthStateChanged loads the games instead
+    if (tabName === 'Games' && loginChecked) {
         displayGamesTab();
     }
 
@@ -340,6 +344,7 @@ async function fetchFromBGG(url) {
 }
 
 async function getCollection() {
+    await auth.authStateReady();
     if (!isLoggedIn()) return;
 
     const username = document.getElementById('bggUsername').value.trim();
@@ -446,10 +451,8 @@ function prepareData(data) {
             !newObjectIds.includes(g.objectId)
         );
 
-        for (const game of gamesToRemove) {
-            if (confirm(`Remove "${game.name}" from your ownership?`)) {
-                await removeGame(game);
-            }
+        if (gamesToRemove.length > 0 && confirmRemovals(gamesToRemove)) {
+            await Promise.all(gamesToRemove.map(removeGame));
         }
 
         // 4) Add new games from extractedData that user doesn't already own
@@ -483,6 +486,19 @@ function prepareData(data) {
     });
 }
   
+// Ask once about all the games that aren't in the imported collection
+function confirmRemovals(games) {
+    const maxNames = 15; // Keeps the popup short enough to read
+    let names = games.slice(0, maxNames).map(game => game.name).join('\n');
+    if (games.length > maxNames) {
+        names += `\n...and ${games.length - maxNames} more`;
+    }
+    return confirm(
+        `${games.length} game(s) in your library are not in this BGG collection:\n\n${names}\n\n` +
+        "OK = remove them all from your library\nCancel = keep them all"
+    );
+}
+
 async function fetchUserGames() {
   const userUID = auth.currentUser.uid;
   const userCollectionRef = collection(db, userUID); 
@@ -635,6 +651,7 @@ async function fetchThumbnail(gameId) {
 }
 
 async function searchGames(button) {
+    await auth.authStateReady();
     if (!isLoggedIn()) return;
 
     const query = document.getElementById('bggSearchQuery').value.trim();
@@ -655,8 +672,20 @@ async function searchGames(button) {
     }
 }
 
+// Closest names first: exact matches, then names starting with the search,
+// then everything else in BGG's order
+function sortSearchResults(data) {
+    const search = document.getElementById('bggSearchQuery').value.trim().toLowerCase();
+    const rank = item => {
+        const name = item.getElementsByTagName('name')[0].getAttribute('value').toLowerCase();
+        if (name === search) return 0;
+        return name.startsWith(search) ? 1 : 2;
+    };
+    return Array.from(data.getElementsByTagName('item')).sort((a, b) => rank(a) - rank(b));
+}
+
 function displaySearchResults(data, button) {
-    var items = data.getElementsByTagName('item');
+    var items = sortSearchResults(data);
     var resultsDiv = document.getElementById('searchResults');
     resultsDiv.innerHTML = ''; // Clear previous results
 
@@ -665,11 +694,18 @@ function displaySearchResults(data, button) {
         return;
     }
 
+    const maxItemsToShow = 18; // Maximum number of items to display
+    if (items.length > maxItemsToShow) {
+        const notice = document.createElement('p');
+        notice.textContent = `Showing ${maxItemsToShow} of ${items.length} results. ` +
+            "If your game isn't here, try typing more of its name.";
+        resultsDiv.appendChild(notice);
+    }
+
     var rowDiv = document.createElement('div');
     rowDiv.className = 'result-row';
     resultsDiv.appendChild(rowDiv);
 
-    const maxItemsToShow = 18; // Maximum number of items to display
     for (var i = 0; i < Math.min(items.length, maxItemsToShow); i++) {
         var objectId = items[i].getAttribute('id');
         var name = items[i].getElementsByTagName('name')[0].getAttribute('value');
@@ -941,6 +977,10 @@ async function displayGamesTab() {
             if (a.libraryName !== b.libraryName) {
                 return a.libraryName.localeCompare(b.libraryName);
             }
+            // Keep people with the same name apart
+            if (a.ownerUID !== b.ownerUID) {
+                return a.ownerUID.localeCompare(b.ownerUID);
+            }
             if (a.newGame === "Y" && b.newGame !== "Y") return -1;
             if (a.newGame !== "Y" && b.newGame === "Y") return 1;
             return a.name.localeCompare(b.name);
@@ -951,14 +991,14 @@ async function displayGamesTab() {
         var rowDiv;
 
         individualGames.forEach(game => {
-            if (game.libraryName !== currentOwner) {
-                currentOwner = game.libraryName;
+            if (game.ownerUID !== currentOwner) {
+                currentOwner = game.ownerUID;
                 ownerDiv = document.createElement('div');
                 ownerDiv.className = 'owner-games';
                 ownerDiv.style.display = 'none';
 
                 var ownerHeader = document.createElement('h2');
-                ownerHeader.textContent = currentOwner;
+                ownerHeader.textContent = game.libraryName;
                 ownerHeader.className = 'owner-header';
                 ownerHeader.onclick = createOwnerHeaderClickHandler(ownerHeader, ownerDiv);
 
@@ -1186,7 +1226,8 @@ function hideCurrentActiveOverlays() {
     };
 }
 
-function searchLibrary(button) {
+async function searchLibrary(button) {
+    await auth.authStateReady();
     if (!isLoggedIn()) return;
 
     showLoadingOverlay(); // Show the overlay before starting the fetch
