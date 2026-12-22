@@ -9,7 +9,6 @@ const closeLoginModal = document.getElementById("closeLoginModal");
 const closeSignUpModal = document.getElementById("closeSignUpModal");
 const signUpButton = document.getElementById("signUpButton");
 const loginButton = document.getElementById("loginButton");
-const submitLoginButton = document.getElementById("submitLoginButton");
 const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
 let collectionAttempts = 0;
@@ -23,15 +22,20 @@ import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arr
 const auth = getAuth(); // Uses the app initialized in index.html
 const db = getFirestore(); // Uses the same app
 
+// Settles once any sign-up in progress has saved the user's name
+let pendingSignUp = Promise.resolve();
+let nameCheckedFor = null; // UID already checked since the page loaded
+
 // Authentication Functions
-function signUp(email, password) {
-    createUserWithEmailAndPassword(auth, email, password)
+function signUp(email, password, libraryName) {
+    pendingSignUp = createUserWithEmailAndPassword(auth, email, password)
         .then(async (userCredential) => {
             const user = userCredential.user;
 
             // Create Firestore user document
             await setDoc(doc(db, "users", user.uid), {
                 isActive: true,
+                libraryName,
                 role: "user" // optional placeholder
             });
 
@@ -43,6 +47,29 @@ function signUp(email, password) {
             console.error("Error during signup:", error.message);
             alert("Sign-up failed, try again...");
         });
+}
+
+// Ask for a name if this user doesn't have one, at most once per page load.
+// Without it, their picks show as "Unknown User".
+async function ensureLibraryName() {
+    await pendingSignUp;
+
+    const user = auth.currentUser;
+    if (!user || nameCheckedFor === user.uid) return;
+    nameCheckedFor = user.uid;
+
+    try {
+        const userRef = doc(db, "users", user.uid);
+        const userDoc = await getDoc(userRef);
+        if (userDoc.exists() && userDoc.data().libraryName) return;
+
+        const libraryName = prompt("What name should others see on your library and your picks?")?.trim();
+        if (libraryName) {
+            await setDoc(userRef, { libraryName }, { merge: true });
+        }
+    } catch (err) {
+        console.error("Error checking library name:", err);
+    }
 }
 
 function login(email, password) {
@@ -126,6 +153,7 @@ signUpButton.addEventListener("click", () => {
 
 closeSignUpModal.addEventListener("click", () => {
     signUpModal.style.display = "none";
+    document.getElementById("signUpName").value = "";
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
@@ -144,7 +172,8 @@ document.getElementById("closeForgotPasswordModal").addEventListener("click", ()
 });
 
 // Send password reset email
-document.getElementById("submitForgotPasswordButton").addEventListener("click", () => {
+document.getElementById("forgotPasswordForm").addEventListener("submit", (event) => {
+    event.preventDefault(); // Stop the browser reloading the page
     const email = document.getElementById("forgotPasswordEmail").value;
 
     if (!email) {
@@ -154,7 +183,7 @@ document.getElementById("submitForgotPasswordButton").addEventListener("click", 
 
     sendPasswordResetEmail(auth, email) // Pass the auth instance as the first argument
         .then(() => {
-            alert("Password reset email sent! Please check your inbox.");
+            alert("If there is an account for that email, a reset link is on its way. Please check your inbox and spam folder.");
             document.getElementById("forgotPasswordModal").style.display = "none";
             document.getElementById("forgotPasswordEmail").value = ""; // Clear the email field
         })
@@ -173,6 +202,7 @@ window.addEventListener("click", (event) => {
     }
     if (event.target === signUpModal) {
         signUpModal.style.display = "none";
+        document.getElementById("signUpName").value = "";
         document.getElementById("signUpEmail").value = "";
         document.getElementById("signUpPassword").value = "";
         document.getElementById("confirmPassword").value = "";
@@ -184,7 +214,8 @@ window.addEventListener("click", (event) => {
 });
 
 // Handle login
-submitLoginButton.addEventListener("click", () => {
+document.getElementById("loginForm").addEventListener("submit", (event) => {
+    event.preventDefault();
     const email = document.getElementById("loginEmail").value;
     const password = document.getElementById("loginPassword").value;
 
@@ -197,10 +228,17 @@ submitLoginButton.addEventListener("click", () => {
 });
 
 // Handle sign-up
-submitSignUpButton.addEventListener("click", () => {
+document.getElementById("signUpForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const libraryName = document.getElementById("signUpName").value.trim();
     const email = document.getElementById("signUpEmail").value;
     const password = document.getElementById("signUpPassword").value;
     const confirmPassword = document.getElementById("confirmPassword").value;
+
+    if (!libraryName) {
+        alert("Please enter a name for others to see.");
+        return;
+    }
 
     if (password !== confirmPassword) {
         alert("Passwords do not match!");
@@ -209,9 +247,10 @@ submitSignUpButton.addEventListener("click", () => {
         return;
     }
 
-    signUp(email, password);
+    signUp(email, password, libraryName);
 
     // Clear the input fields after submission
+    document.getElementById("signUpName").value = "";
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
@@ -335,7 +374,6 @@ function prepareData(data) {
     // SUCCESS — reset attempts
     collectionAttempts = 0;
 
-    const userUID = auth.currentUser.uid;
     statusDiv.innerHTML = 'Sorting Library...';
   
     // 1) Build extractedData from BGG XML
@@ -380,15 +418,7 @@ function prepareData(data) {
     fetchUserGames().then(async (existingGames) => {
         // existingGames: array of { name, objectId, thumbnail, owners, ... }
         
-        // If user has zero existing games, prompt once for library name
-        if (existingGames.length === 0) {
-            const libraryName = prompt(
-            "This is your first game! What would you like others to see your library called?"
-            );
-            if (libraryName) {
-                await setDoc(doc(db, "users", userUID), { libraryName }, { merge: true });
-            }
-        }
+        await ensureLibraryName();
 
         // 3) Remove user ownership for any existing games not in new extractedData
         const newObjectIds = extractedData.map(g => g.objectId);
@@ -628,6 +658,8 @@ function displaySearchResults(data, button) {
 
 async function displayGamesTab() {
     if (!isLoggedIn()) return;
+
+    await ensureLibraryName();
 
     showLoadingOverlay();
 
@@ -1438,17 +1470,8 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
         // 1) Fetch the user's games
         const existingGames = await fetchUserGames();
 
-        // 2) If the user owns no games, prompt for a library name once
-        if (existingGames.length === 0) {
-            const libraryName = prompt(
-            "This is your first game! What would you like others to see your library called?"
-            );
-            if (libraryName) {
-            const userUID = auth.currentUser.uid;
-            await setDoc(doc(db, "users", userUID), { libraryName }, { merge: true });
-            console.log(`Library name set to "${libraryName}" for UID ${userUID}`);
-            }
-        }
+        // 2) Make sure the user has a name to show others
+        await ensureLibraryName();
 
         // 3) Check if user already owns this specific game
         const existingObjectIds = existingGames.map(g => g.objectId);

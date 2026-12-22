@@ -179,6 +179,12 @@
                 font-size: 20px;
             }
 
+            #signUpName {
+                width: 100%;
+                margin: 0 0 15px;
+                font-size: 14px;
+            }
+
             #statusMessage {
                 margin-top: 20px;
             }
@@ -400,7 +406,7 @@
                     <label for="loginPassword">Password:</label><br>
                     <input type="password" id="loginPassword" placeholder="Enter your password"><br><br>
 
-                    <button id="submitLoginButton" type="button">Submit</button>
+                    <button id="submitLoginButton" type="submit">Submit</button>
                     <button id="signUpButton" type="button">Sign Up</button>
                 </form>
                 <!-- Forgot Password Link -->
@@ -418,6 +424,9 @@
                 <span id="closeSignUpModal" class="close">&times;</span>
                 <h2>Sign Up</h2>
                 <form id="signUpForm">
+                    <label for="signUpName">Name (shown on your library and picks):</label><br>
+                    <input type="text" id="signUpName" placeholder="Enter your name" maxlength="40"><br><br>
+
                     <label for="signUpEmail">Email:</label><br>
                     <input type="email" id="signUpEmail" placeholder="Enter your email"><br><br>
         
@@ -427,7 +436,7 @@
                     <label for="confirmPassword">Confirm Password:</label><br>
                     <input type="password" id="confirmPassword" placeholder="Confirm your password"><br><br>
         
-                    <button id="submitSignUpButton" type="button">Submit</button>
+                    <button id="submitSignUpButton" type="submit">Submit</button>
                 </form>
             </div>
         </div>
@@ -439,7 +448,7 @@
                 <form id="forgotPasswordForm">
                     <label for="forgotPasswordEmail">Email:</label><br>
                     <input type="email" id="forgotPasswordEmail" placeholder="Enter your email"><br><br>
-                    <button id="submitForgotPasswordButton" type="button">Send Reset Link</button>
+                    <button id="submitForgotPasswordButton" type="submit">Send Reset Link</button>
                 </form>
             </div>
         </div>
@@ -526,7 +535,7 @@
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.26</span>
+        <span class="app-version">v2.27</span>
     </footer>
 </body>
 </html>
