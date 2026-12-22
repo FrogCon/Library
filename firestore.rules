@@ -1,0 +1,47 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isMe(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // Profiles. People can only set their own name; isActive and role are
+    // changed in the Firebase console.
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['libraryName', 'isActive', 'role'])
+        && request.resource.data.get('isActive', true) == true
+        && request.resource.data.get('role', 'user') == 'user';
+      allow update: if isMe(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['libraryName']);
+    }
+
+    function picks(data) {
+      return data.get('status', []) is list ? data.get('status', []).toSet() : [].toSet();
+    }
+
+    // True if the only change is adding or removing your own pick
+    function onlyMyPickChanged() {
+      let before = picks(resource.data);
+      let after = picks(request.resource.data);
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status is list
+        && after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
+    }
+
+    // Libraries. Each person's games are in a collection named after their UID.
+    match /{ownerUid}/{gameId} {
+      allow read: if signedIn();
+      allow create, delete: if isMe(ownerUid);
+      allow update: if isMe(ownerUid)
+        || (signedIn() && ownerUid != 'users' && onlyMyPickChanged());
+    }
+  }
+}
