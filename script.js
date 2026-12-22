@@ -333,6 +333,12 @@ const BGG_SEARCH_URL =
 const BGG_DETAILS_URL =
   "https://getbgggamedetails-qj3gq57tma-uc.a.run.app";
 
+// Call one of our BGG functions, which only answer logged-in users
+async function fetchFromBGG(url) {
+    const token = await auth.currentUser.getIdToken();
+    return fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+}
+
 async function getCollection() {
     if (!isLoggedIn()) return;
 
@@ -366,7 +372,7 @@ async function getCollection() {
 // BGG prepares collections in the background, so it may need a few tries.
 async function fetchCollection(username, statusDiv) {
     for (let attempt = 1; attempt <= MAX_COLLECTION_ATTEMPTS; attempt++) {
-        const response = await fetch(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`);
+        const response = await fetchFromBGG(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`);
         if (!response.ok) throw new Error(`Collection request failed: ${response.status}`);
         const data = new DOMParser().parseFromString(await response.text(), "text/xml");
 
@@ -618,7 +624,7 @@ async function syncMyCopies(allGames, userUID) {
 // Returns the game's thumbnail URL, or a placeholder if there isn't one
 async function fetchThumbnail(gameId) {
     try {
-        const response = await fetch(`${BGG_DETAILS_URL}?id=${gameId}`);
+        const response = await fetchFromBGG(`${BGG_DETAILS_URL}?id=${gameId}`);
         const data = new DOMParser().parseFromString(await response.text(), "text/xml");
         const thumbnail = data.getElementsByTagName('thumbnail')[0];
         if (thumbnail) return thumbnail.textContent;
@@ -638,7 +644,7 @@ async function searchGames(button) {
     }
 
     try {
-        const response = await fetch(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`);
+        const response = await fetchFromBGG(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`);
         if (!response.ok) throw new Error(`Search failed: ${response.status}`);
         const data = new DOMParser().parseFromString(await response.text(), "text/xml");
         if (data.getElementsByTagName('items').length === 0) throw new Error('Unexpected search response');

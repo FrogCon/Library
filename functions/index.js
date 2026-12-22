@@ -1,9 +1,37 @@
 import { onRequest } from "firebase-functions/v2/https";
+import { setGlobalOptions } from "firebase-functions/v2";
 import { defineSecret } from "firebase-functions/params";
+import { initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import cors from "cors";
 
 const BGG_TOKEN = defineSecret("BGG_TOKEN");
 const corsHandler = cors({ origin: true });
+
+initializeApp();
+setGlobalOptions({ maxInstances: 5 }); // Limits the cost of a flood of requests
+
+/**
+ * Create an endpoint that only runs for people logged in to the site.
+ * The site sends their Firebase ID token in the Authorization header.
+ */
+function onLoggedInRequest(handler) {
+  return onRequest({ secrets: [BGG_TOKEN] }, (req, res) => {
+    corsHandler(req, res, async () => {
+      const token = (req.get("Authorization") || "").match(/^Bearer (.+)$/)?.[1];
+
+      try {
+        if (!token) throw new Error("no login token");
+        await getAuth().verifyIdToken(token);
+      } catch (err) {
+        console.warn("Rejected request:", err.message);
+        return res.status(401).send("Please log in");
+      }
+
+      return handler(req, res);
+    });
+  });
+}
 
 /**
  * Native fetch helper (Node 18+ / 20 / 24)
@@ -22,6 +50,11 @@ async function fetchBGG(url) {
   console.log("BGG HTTP status:", response.status);
   console.log("BGG content-type:", response.headers.get("content-type"));
 
+  // 401/403: BGG rejected our token. 429: too many requests.
+  if ([401, 403, 429].includes(response.status) || response.status >= 500) {
+    throw new Error(`BGG returned HTTP ${response.status}`);
+  }
+
   const xml = await response.text();
 
   console.log("BGG body length:", xml.length);
@@ -33,109 +66,94 @@ async function fetchBGG(url) {
  * GET /getBGGCollection?username=XXXX
  * Server-side queue detection (NO frontend changes)
  */
-export const getBGGCollection = onRequest(
-  { secrets: [BGG_TOKEN] },
-  (req, res) => {
-    corsHandler(req, res, async () => {
-      console.log("=== getBGGCollection START ===");
+export const getBGGCollection = onLoggedInRequest(async (req, res) => {
+  console.log("=== getBGGCollection START ===");
 
-      const username = req.query.username;
-      console.log("Username:", username);
+  const username = req.query.username;
+  console.log("Username:", username);
 
-      if (!username) {
-        console.log("ERROR: Missing username");
-        return res.status(400).send("Missing username");
-      }
-
-      try {
-        const url =
-          `https://boardgamegeek.com/xmlapi2/collection` +
-          `?username=${encodeURIComponent(username)}&own=1&version=1`;
-
-        console.log("Fetching BGG URL:", url);
-
-        const xml = await fetchBGG(url);
-
-        console.log("BGG response length:", xml.length);
-
-        console.log(
-          "BGG response preview:",
-          xml.substring(0, 500).replace(/\n/g, " ")
-        );
-
-        const hasItems = xml.includes("<items");
-        const isQueued = !hasItems;
-
-        console.log("BGG has <items>:", hasItems);
-        console.log("BGG queued:", isQueued);
-
-        res.set("Content-Type", "text/xml");
-        res.set("X-BGG-Queued", isQueued ? "true" : "false");
-
-        console.log("Sending response back to client");
-        console.log("=== getBGGCollection END ===");
-
-        res.send(xml);
-      } catch (err) {
-        console.error("ERROR fetching BGG collection:", err);
-        res.status(500).send("Failed to fetch collection");
-      }
-    });
+  if (!username) {
+    console.log("ERROR: Missing username");
+    return res.status(400).send("Missing username");
   }
-);
+
+  try {
+    const url =
+      `https://boardgamegeek.com/xmlapi2/collection` +
+      `?username=${encodeURIComponent(username)}&own=1&version=1`;
+
+    console.log("Fetching BGG URL:", url);
+
+    const xml = await fetchBGG(url);
+
+    console.log("BGG response length:", xml.length);
+
+    console.log(
+      "BGG response preview:",
+      xml.substring(0, 500).replace(/\n/g, " ")
+    );
+
+    const hasItems = xml.includes("<items");
+    const isQueued = !hasItems;
+
+    console.log("BGG has <items>:", hasItems);
+    console.log("BGG queued:", isQueued);
+
+    res.set("Content-Type", "text/xml");
+    res.set("X-BGG-Queued", isQueued ? "true" : "false");
+
+    console.log("Sending response back to client");
+    console.log("=== getBGGCollection END ===");
+
+    res.send(xml);
+  } catch (err) {
+    console.error("ERROR fetching BGG collection:", err);
+    res.status(500).send("Failed to fetch collection");
+  }
+});
 
 /**
  * GET /searchBGGGames?query=XXXX
  */
-export const searchBGGGames = onRequest(
-  { secrets: [BGG_TOKEN] },
-  (req, res) => {
-    corsHandler(req, res, async () => {
-      const query = req.query.query;
-      if (!query) {
-        return res.status(400).send("Missing query");
-      }
-
-      try {
-        const url =
-          `https://boardgamegeek.com/xmlapi2/search` +
-          `?query=${encodeURIComponent(query)}&type=boardgame`;
-
-        const xml = await fetchBGG(url);
-        res.set("Content-Type", "text/xml");
-        res.send(xml);
-      } catch (err) {
-        console.error(err);
-        res.status(500).send("Failed to search games");
-      }
-    });
+export const searchBGGGames = onLoggedInRequest(async (req, res) => {
+  const query = req.query.query;
+  if (!query) {
+    return res.status(400).send("Missing query");
   }
-);
+
+  try {
+    const url =
+      `https://boardgamegeek.com/xmlapi2/search` +
+      `?query=${encodeURIComponent(query)}&type=boardgame`;
+
+    const xml = await fetchBGG(url);
+    res.set("Content-Type", "text/xml");
+    res.send(xml);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send("Failed to search games");
+  }
+});
 
 /**
  * GET /getBGGGameDetails?id=XXXX
  */
-export const getBGGGameDetails = onRequest(
-  { secrets: [BGG_TOKEN] },
-  (req, res) => {
-    corsHandler(req, res, async () => {
-      const id = req.query.id;
-      if (!id) {
-        return res.status(400).send("Missing id");
-      }
-
-      try {
-        const url =
-          `https://boardgamegeek.com/xmlapi2/thing` +
-          `?id=${encodeURIComponent(id)}&versions=1`;
-
-        const xml = await fetchBGG(url);
-        res.set("Content-Type", "text/xml");
-        res.send(xml);
-      } catch (err) {
-        console.error(err);
-        res.status(500).send("Failed to fetch game details");
-      }
-    });
+export const getBGGGameDetails = onLoggedInRequest(async (req, res) => {
+  const id = req.query.id;
+  if (!id) {
+    return res.status(400).send("Missing id");
   }
-);
+
+  try {
+    const url =
+      `https://boardgamegeek.com/xmlapi2/thing` +
+      `?id=${encodeURIComponent(id)}&versions=1`;
+
+    const xml = await fetchBGG(url);
+    res.set("Content-Type", "text/xml");
+    res.send(xml);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send("Failed to fetch game details");
+  }
+});
