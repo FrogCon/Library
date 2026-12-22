@@ -801,7 +801,7 @@ function updateWantedInfo(item) {
 
     const { status, sharedOwners, libraryName } = item.game;
     const owners = sharedOwners ? sharedOwners.map(owner => owner.libraryName) : [libraryName];
-    info.textContent = `${status.length} ${status.length === 1 ? 'pick' : 'picks'}\nFrom: ${owners.join(', ')}`;
+    info.textContent = `${status.length} ${status.length === 1 ? 'pick' : 'picks'}\n${owners.length === 1 ? 'Owner' : 'Owners'}: ${owners.join(', ')}`;
 }
 
 async function displayGamesTab() {
