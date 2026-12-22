@@ -11,6 +11,15 @@ const signUpButton = document.getElementById("signUpButton");
 const loginButton = document.getElementById("loginButton");
 const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
+
+// The Games tab is reused for a short time instead of loading everything again
+const GAMES_REFRESH_MS = 2 * 60 * 1000;
+let gamesLoadedAt = 0; // 0 = load again next time
+let gamesLoadedFor = null; // UID of the user they were loaded for
+let libraryChanges = 0; // Counts changes, to spot one made during a load
+const userNames = new Map(); // UID -> library name
+
+let loginChecked = false; // True once Firebase knows if the user is logged in
 const MAX_COLLECTION_ATTEMPTS = 3;
 
 // Last day of each Frog Con. Add the new date every year: "New" badges are
@@ -70,6 +79,7 @@ async function ensureLibraryName() {
         const libraryName = prompt("What name should others see on your library and your picks?")?.trim();
         if (libraryName) {
             await setDoc(userRef, { libraryName }, { merge: true });
+            markGamesChanged();
         }
     } catch (err) {
         console.error("Error checking library name:", err);
@@ -105,6 +115,8 @@ logoutButton.addEventListener("click", () => {
 
 // Monitor User State
 onAuthStateChanged(auth, (user) => {
+    loginChecked = true;
+
     if (user) {
         // User is logged in
         userStatus.textContent = user.email;
@@ -118,15 +130,13 @@ onAuthStateChanged(auth, (user) => {
     }
 
     // Call the appropriate function for the active tab
-    if (activeTab === "Games") {
-        if (user) {
-            displayGamesTab();
-        } else {
-            document.getElementById("Games").innerHTML =
-                "<h1>Make Your Selections</h1><p>Log in to see the games.</p>";
-        }
+    if (user && activeTab === "Games") {
+        displayGamesTab();
     }
     if (!user) {
+        markGamesChanged();
+        document.getElementById("Games").innerHTML =
+            "<h1>Make Your Selections</h1><p>Log in to see the games.</p>";
         document.getElementById("libraryResults").innerHTML = "";
     }
 });
@@ -294,7 +304,10 @@ function openTab(evt, tabName) {
         tablinks[i].className = tablinks[i].className.replace(" active", "");
     }
 
-    if (tabName === 'Games') {
+    // Before the login check finishes, onAuthStateChanged loads the games instead
+    if (tabName === 'Games' && loginChecked) {
+        // Clicking Games while it's already open always refreshes it
+        if (activeTab === 'Games') markGamesChanged();
         displayGamesTab();
     }
 
@@ -340,6 +353,7 @@ async function fetchFromBGG(url) {
 }
 
 async function getCollection() {
+    await auth.authStateReady();
     if (!isLoggedIn()) return;
 
     const username = document.getElementById('bggUsername').value.trim();
@@ -446,10 +460,8 @@ function prepareData(data) {
             !newObjectIds.includes(g.objectId)
         );
 
-        for (const game of gamesToRemove) {
-            if (confirm(`Remove "${game.name}" from your ownership?`)) {
-                await removeGame(game);
-            }
+        if (gamesToRemove.length > 0 && confirmRemovals(gamesToRemove)) {
+            await Promise.all(gamesToRemove.map(removeGame));
         }
 
         // 4) Add new games from extractedData that user doesn't already own
@@ -483,6 +495,19 @@ function prepareData(data) {
     });
 }
   
+// Ask once about all the games that aren't in the imported collection
+function confirmRemovals(games) {
+    const maxNames = 15; // Keeps the popup short enough to read
+    let names = games.slice(0, maxNames).map(game => game.name).join('\n');
+    if (games.length > maxNames) {
+        names += `\n...and ${games.length - maxNames} more`;
+    }
+    return confirm(
+        `${games.length} game(s) in your library are not in this BGG collection:\n\n${names}\n\n` +
+        "OK = remove them all from your library\nCancel = keep them all"
+    );
+}
+
 async function fetchUserGames() {
   const userUID = auth.currentUser.uid;
   const userCollectionRef = collection(db, userUID); 
@@ -520,6 +545,12 @@ function isNewGame(gameData, cutoff) {
     return gameData.newGame === "Y" && !!gameData.addedAt && gameData.addedAt.toDate() >= cutoff;
 }
 
+// Load the games again the next time the Games tab opens
+function markGamesChanged() {
+    libraryChanges++;
+    gamesLoadedAt = 0;
+}
+
 async function fetchAllGames() {
     const newBadgeCutoff = getNewBadgeCutoff();
 
@@ -528,6 +559,8 @@ async function fetchAllGames() {
     const usersSnap = await getDocs(collection(db, "users"));
     let gameMap = new Map(); // key: objectId, value: game data plus owner info
   
+    usersSnap.docs.forEach(userDoc => userNames.set(userDoc.id, userDoc.data().libraryName));
+
     // Load every active user's top-level collection at the same time
     const activeUsers = usersSnap.docs.filter(userDoc => userDoc.data().isActive !== false);
     const gameSnaps = await Promise.all(
@@ -621,20 +654,25 @@ async function syncMyCopies(allGames, userUID) {
     await Promise.all(updates);
 }
 
-// Returns the game's thumbnail URL, or a placeholder if there isn't one
-async function fetchThumbnail(gameId) {
+// Fetch the thumbnails for up to 20 games in one request.
+// Returns a Map of game ID -> thumbnail URL, without games that have none.
+async function fetchThumbnails(gameIds) {
+    const thumbnails = new Map();
     try {
-        const response = await fetchFromBGG(`${BGG_DETAILS_URL}?id=${gameId}`);
+        const response = await fetchFromBGG(`${BGG_DETAILS_URL}?id=${gameIds.join(',')}`);
         const data = new DOMParser().parseFromString(await response.text(), "text/xml");
-        const thumbnail = data.getElementsByTagName('thumbnail')[0];
-        if (thumbnail) return thumbnail.textContent;
+        for (const item of data.documentElement.children) {
+            const thumbnail = item.getElementsByTagName('thumbnail')[0];
+            if (thumbnail) thumbnails.set(item.getAttribute('id'), thumbnail.textContent);
+        }
     } catch (error) {
-        console.error('Error fetching game details:', error);
+        console.error('Error fetching thumbnails:', error);
     }
-    return './no-image.png';
+    return thumbnails;
 }
 
 async function searchGames(button) {
+    await auth.authStateReady();
     if (!isLoggedIn()) return;
 
     const query = document.getElementById('bggSearchQuery').value.trim();
@@ -655,8 +693,20 @@ async function searchGames(button) {
     }
 }
 
+// Closest names first: exact matches, then names starting with the search,
+// then everything else in BGG's order
+function sortSearchResults(data) {
+    const search = document.getElementById('bggSearchQuery').value.trim().toLowerCase();
+    const rank = item => {
+        const name = item.getElementsByTagName('name')[0].getAttribute('value').toLowerCase();
+        if (name === search) return 0;
+        return name.startsWith(search) ? 1 : 2;
+    };
+    return Array.from(data.getElementsByTagName('item')).sort((a, b) => rank(a) - rank(b));
+}
+
 function displaySearchResults(data, button) {
-    var items = data.getElementsByTagName('item');
+    var items = sortSearchResults(data);
     var resultsDiv = document.getElementById('searchResults');
     resultsDiv.innerHTML = ''; // Clear previous results
 
@@ -665,12 +715,22 @@ function displaySearchResults(data, button) {
         return;
     }
 
+    const maxItemsToShow = 18; // Maximum number of items to display
+    if (items.length > maxItemsToShow) {
+        const notice = document.createElement('p');
+        notice.textContent = `Showing ${maxItemsToShow} of ${items.length} results. ` +
+            "If your game isn't here, try typing more of its name.";
+        resultsDiv.appendChild(notice);
+    }
+
     var rowDiv = document.createElement('div');
     rowDiv.className = 'result-row';
     resultsDiv.appendChild(rowDiv);
 
-    const maxItemsToShow = 18; // Maximum number of items to display
-    for (var i = 0; i < Math.min(items.length, maxItemsToShow); i++) {
+    const shownItems = items.slice(0, maxItemsToShow);
+    const thumbnailsPromise = fetchThumbnails(shownItems.map(item => item.getAttribute('id')));
+
+    for (var i = 0; i < shownItems.length; i++) {
         var objectId = items[i].getAttribute('id');
         var name = items[i].getElementsByTagName('name')[0].getAttribute('value');
 
@@ -691,9 +751,12 @@ function displaySearchResults(data, button) {
         var status = [];
 	    var newGame = 'Y';
 
-        // Fetch and display the thumbnail
+        // Display the thumbnail once it's loaded
         const image = thumbnailImg;
-        const thumbnailPromise = fetchThumbnail(objectId);
+        const gameId = objectId;
+        const thumbnailPromise = thumbnailsPromise.then(
+            thumbnails => thumbnails.get(gameId) || './no-image.png'
+        );
         thumbnailPromise.then(url => { image.src = url; });
 
         // Setup click event
@@ -705,11 +768,78 @@ function displaySearchResults(data, button) {
     button.scrollIntoView({ behavior: 'smooth' });
 }
 
+// Connect the "Show" menu to the game tiles on the page
+function setUpGameFilter(gamesDiv, userUID) {
+    const filterSelect = gamesDiv.querySelector('#gameFilter');
+    const filterMessage = gamesDiv.querySelector('#gameFilterMessage');
+    const wantedRow = gamesDiv.querySelector('#mostWanted');
+
+    // Remember where each tile belongs, because "Most wanted" moves them
+    const sections = [...gamesDiv.querySelectorAll('.owner-games')].map(section => {
+        const row = section.querySelector('.result-row');
+        return { section, row, header: section.previousElementSibling, items: [...row.children] };
+    });
+
+    filterSelect.addEventListener('change', () => {
+        const filter = filterSelect.value;
+        let total = 0;
+
+        sections.forEach(({ section, row, header, items }) => {
+            row.append(...items); // Bring back any tiles that were moved
+            let shown = 0;
+            items.forEach(item => {
+                item.querySelector('.wanted-info')?.remove();
+                const pickedBy = item.game.status;
+                const matches = filter === 'all'
+                    || (filter === 'mine' ? pickedBy.includes(userUID) : pickedBy.length > 0);
+                item.style.display = matches ? '' : 'none';
+                if (matches) shown++;
+            });
+            total += shown;
+
+            const showSection = shown > 0 && filter !== 'wanted';
+            header.style.display = showSection ? '' : 'none';
+            // "All games" goes back to closed sections, like when the tab opens
+            section.style.display = showSection && filter !== 'all' ? 'block' : 'none';
+        });
+
+        if (filter === 'wanted') {
+            const wanted = sections.flatMap(({ items }) => items)
+                .filter(item => item.game.status.length > 0)
+                .sort((a, b) => b.game.status.length - a.game.status.length
+                    || a.game.name.localeCompare(b.game.name));
+            wanted.forEach(item => {
+                const info = document.createElement('div');
+                info.className = 'wanted-info';
+                item.appendChild(info);
+                updateWantedInfo(item);
+            });
+            wantedRow.append(...wanted);
+        }
+
+        filterMessage.textContent = total > 0 ? '' : 'No games to show.';
+    });
+}
+
+// Pick count and owners, shown on tiles in the "Most wanted" list
+function updateWantedInfo(item) {
+    const info = item.querySelector('.wanted-info');
+    if (!info) return;
+
+    const { status, sharedOwners, libraryName } = item.game;
+    const owners = sharedOwners ? sharedOwners.map(owner => owner.libraryName) : [libraryName];
+    info.textContent = `${status.length} ${status.length === 1 ? 'pick' : 'picks'}\n${owners.length === 1 ? 'Owner' : 'Owners'}: ${owners.join(', ')}`;
+}
+
 async function displayGamesTab() {
     if (!isLoggedIn()) return;
 
     await ensureLibraryName();
 
+    const isFresh = Date.now() - gamesLoadedAt < GAMES_REFRESH_MS;
+    if (isFresh && gamesLoadedFor === auth.currentUser?.uid) return;
+
+    const changesBefore = libraryChanges;
     showLoadingOverlay();
 
     try {
@@ -726,21 +856,25 @@ async function displayGamesTab() {
         var gamesDiv = document.getElementById('Games');
         gamesDiv.innerHTML = '<h1>Make Your Selections</h1>'; // Clear previous content and add title
 
-        // Create checkbox for toggling visibility (same as before)
-        var checkboxDiv = document.createElement('div');
-        checkboxDiv.className = 'checkbox-container';
-        var checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.id = 'showSelected';
-        checkbox.className = 'large-checkbox';
-        checkbox.checked = false;
-        var label = document.createElement('label');
-        label.htmlFor = 'showSelected';
-        label.textContent = ' Only show selected games';
-
-        checkboxDiv.appendChild(checkbox);
-        checkboxDiv.appendChild(label);
-        gamesDiv.appendChild(checkboxDiv);
+        // Create the menu for choosing which games to show
+        const filterDiv = document.createElement('div');
+        filterDiv.className = 'game-filter';
+        const filterLabel = document.createElement('label');
+        filterLabel.htmlFor = 'gameFilter';
+        filterLabel.textContent = 'Show: ';
+        const filterSelect = document.createElement('select');
+        filterSelect.id = 'gameFilter';
+        filterSelect.add(new Option('All games', 'all'));
+        filterSelect.add(new Option('My picks', 'mine'));
+        filterSelect.add(new Option("Everyone's picks", 'anyone'));
+        filterSelect.add(new Option('Most wanted', 'wanted'));
+        const filterMessage = document.createElement('p');
+        filterMessage.id = 'gameFilterMessage';
+        filterDiv.append(filterLabel, filterSelect, filterMessage);
+        const wantedRow = document.createElement('div');
+        wantedRow.id = 'mostWanted';
+        wantedRow.className = 'result-row';
+        gamesDiv.append(filterDiv, wantedRow);
 
         // Separate shared games from individual ones.
         let sharedGames = allGames.filter(game => game.sharedOwners && game.sharedOwners.length > 1);
@@ -786,6 +920,7 @@ async function displayGamesTab() {
                 // Create the game element (similar to below)
                 var resultDiv = document.createElement('div');
                 resultDiv.className = 'result-item';
+                resultDiv.game = game; // Used by the filter menu
                 
                 // (Set the background color based on status as before)
                 let statusArray = Array.isArray(game.status) ? game.status : [];
@@ -800,6 +935,7 @@ async function displayGamesTab() {
                 
                 // Build thumbnail and name elements
                 var thumbnailImg = document.createElement('img');
+                thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
                 thumbnailImg.src = game.thumbnail || './no-image.png';
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
@@ -941,6 +1077,10 @@ async function displayGamesTab() {
             if (a.libraryName !== b.libraryName) {
                 return a.libraryName.localeCompare(b.libraryName);
             }
+            // Keep people with the same name apart
+            if (a.ownerUID !== b.ownerUID) {
+                return a.ownerUID.localeCompare(b.ownerUID);
+            }
             if (a.newGame === "Y" && b.newGame !== "Y") return -1;
             if (a.newGame !== "Y" && b.newGame === "Y") return 1;
             return a.name.localeCompare(b.name);
@@ -951,14 +1091,14 @@ async function displayGamesTab() {
         var rowDiv;
 
         individualGames.forEach(game => {
-            if (game.libraryName !== currentOwner) {
-                currentOwner = game.libraryName;
+            if (game.ownerUID !== currentOwner) {
+                currentOwner = game.ownerUID;
                 ownerDiv = document.createElement('div');
                 ownerDiv.className = 'owner-games';
                 ownerDiv.style.display = 'none';
 
                 var ownerHeader = document.createElement('h2');
-                ownerHeader.textContent = currentOwner;
+                ownerHeader.textContent = game.libraryName;
                 ownerHeader.className = 'owner-header';
                 ownerHeader.onclick = createOwnerHeaderClickHandler(ownerHeader, ownerDiv);
 
@@ -973,6 +1113,7 @@ async function displayGamesTab() {
 
             var resultDiv = document.createElement('div');
             resultDiv.className = 'result-item';
+            resultDiv.game = game; // Used by the filter menu
 
             let statusArray = Array.isArray(game.status) ? game.status : [];
             if (userUID && statusArray.includes(userUID)) {
@@ -985,6 +1126,7 @@ async function displayGamesTab() {
             resultDiv.dataset.status = statusArray;
 
             var thumbnailImg = document.createElement('img');
+            thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
             thumbnailImg.src = game.thumbnail || './no-image.png';
             thumbnailImg.alt = game.name;
             thumbnailImg.className = 'thumbnail-img';
@@ -1117,19 +1259,12 @@ async function displayGamesTab() {
 
         hideLoadingOverlay();
 
-        checkbox.addEventListener('change', function() {
-            const allGameItems = document.querySelectorAll('.result-item');
-            allGameItems.forEach(item => {
-                const hasUsers = item.dataset.status && item.dataset.status.trim() !== "";
-                if (this.checked) {
-                    if (!hasUsers) {
-                        item.style.display = 'none';
-                    }
-                } else {
-                    item.style.display = '';
-                }
-            });
-        });
+        setUpGameFilter(gamesDiv, userUID);
+
+        if (libraryChanges === changesBefore) {
+            gamesLoadedAt = Date.now();
+            gamesLoadedFor = userUID;
+        }
     } catch (error) {
         console.error("Error fetching all games from Firestore:", error);
         alert("Failed to load games. Please try again later.");
@@ -1186,7 +1321,8 @@ function hideCurrentActiveOverlays() {
     };
 }
 
-function searchLibrary(button) {
+async function searchLibrary(button) {
+    await auth.authStateReady();
     if (!isLoggedIn()) return;
 
     showLoadingOverlay(); // Show the overlay before starting the fetch
@@ -1212,6 +1348,7 @@ function searchLibrary(button) {
                 resultDiv.className = 'result-item';
 
                 const thumbnailImg = document.createElement('img');
+                thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
                 thumbnailImg.src = game.thumbnail || './no-image.png';
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
@@ -1358,9 +1495,10 @@ function createGameClickHandler(game, resultDiv, userCountIndicator) {
 
 // Make a game tile match game.status
 function showGameStatus(game, resultDiv, userCountIndicator, userUID) {
-    // Read by the "Only show selected games" filter and the thumb icon
+    // Read by the thumb icon
     resultDiv.dataset.status = game.status;
     updateInfoIndicator(game, userCountIndicator);
+    updateWantedInfo(resultDiv);
 
     if (game.status.includes(userUID)) {
         resultDiv.style.backgroundColor = "darkgreen"; // Selected by this user
@@ -1418,12 +1556,14 @@ async function addGame(game) {
 	    status: game.status || [] // picks already made on other owners' copies
     });
 
+    markGamesChanged();
     console.log(`Created/updated doc in top-level collection ${userUID}: ${docName}`);
 }
 
 async function removeGame(game) {
   const userUID = auth.currentUser.uid;
   await deleteDoc(doc(db, userUID, game.docName));
+  markGamesChanged();
   console.log(`Deleted doc '${game.docName}' from collection '${userUID}'`);
 }
 
@@ -1452,10 +1592,7 @@ window.addEventListener("click", (event) => {
   }
 });
 
-let gameInfoRequest = 0;
-
-async function showGameInfoModal(game) {
-    const request = ++gameInfoRequest;
+function showGameInfoModal(game) {
     const modal = document.getElementById("userListModal");
     const list = document.createDocumentFragment();
 
@@ -1471,20 +1608,8 @@ async function showGameInfoModal(game) {
         list.appendChild(header);
 
         for (const uid of selectedUIDs) {
-            let displayName = "Unknown User";
-
-            try {
-                const userDoc = await getDoc(doc(db, "users", uid));
-                if (userDoc.exists()) {
-                    displayName =
-                        userDoc.data().libraryName || "Unknown User";
-                }
-            } catch (err) {
-                console.warn("Failed to fetch user", uid, err);
-            }
-
             const li = document.createElement("li");
-            li.textContent = displayName;
+            li.textContent = userNames.get(uid) || "Unknown User";
             list.appendChild(li);
         }
     }
@@ -1505,7 +1630,6 @@ async function showGameInfoModal(game) {
         });
     }
 
-    if (request !== gameInfoRequest) return; // A newer tap replaced this one
     document.getElementById("userList").replaceChildren(list);
     modal.style.display = "block";
 }
