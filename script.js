@@ -11,6 +11,14 @@ const signUpButton = document.getElementById("signUpButton");
 const loginButton = document.getElementById("loginButton");
 const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
+
+// The Games tab is reused for a short time instead of loading everything again
+const GAMES_REFRESH_MS = 2 * 60 * 1000;
+let gamesLoadedAt = 0; // 0 = load again next time
+let gamesLoadedFor = null; // UID of the user they were loaded for
+let libraryChanges = 0; // Counts changes, to spot one made during a load
+const userNames = new Map(); // UID -> library name
+
 let loginChecked = false; // True once Firebase knows if the user is logged in
 const MAX_COLLECTION_ATTEMPTS = 3;
 
@@ -71,6 +79,7 @@ async function ensureLibraryName() {
         const libraryName = prompt("What name should others see on your library and your picks?")?.trim();
         if (libraryName) {
             await setDoc(userRef, { libraryName }, { merge: true });
+            markGamesChanged();
         }
     } catch (err) {
         console.error("Error checking library name:", err);
@@ -121,15 +130,13 @@ onAuthStateChanged(auth, (user) => {
     }
 
     // Call the appropriate function for the active tab
-    if (activeTab === "Games") {
-        if (user) {
-            displayGamesTab();
-        } else {
-            document.getElementById("Games").innerHTML =
-                "<h1>Make Your Selections</h1><p>Log in to see the games.</p>";
-        }
+    if (user && activeTab === "Games") {
+        displayGamesTab();
     }
     if (!user) {
+        markGamesChanged();
+        document.getElementById("Games").innerHTML =
+            "<h1>Make Your Selections</h1><p>Log in to see the games.</p>";
         document.getElementById("libraryResults").innerHTML = "";
     }
 });
@@ -299,6 +306,8 @@ function openTab(evt, tabName) {
 
     // Before the login check finishes, onAuthStateChanged loads the games instead
     if (tabName === 'Games' && loginChecked) {
+        // Clicking Games while it's already open always refreshes it
+        if (activeTab === 'Games') markGamesChanged();
         displayGamesTab();
     }
 
@@ -536,6 +545,12 @@ function isNewGame(gameData, cutoff) {
     return gameData.newGame === "Y" && !!gameData.addedAt && gameData.addedAt.toDate() >= cutoff;
 }
 
+// Load the games again the next time the Games tab opens
+function markGamesChanged() {
+    libraryChanges++;
+    gamesLoadedAt = 0;
+}
+
 async function fetchAllGames() {
     const newBadgeCutoff = getNewBadgeCutoff();
 
@@ -544,6 +559,8 @@ async function fetchAllGames() {
     const usersSnap = await getDocs(collection(db, "users"));
     let gameMap = new Map(); // key: objectId, value: game data plus owner info
   
+    usersSnap.docs.forEach(userDoc => userNames.set(userDoc.id, userDoc.data().libraryName));
+
     // Load every active user's top-level collection at the same time
     const activeUsers = usersSnap.docs.filter(userDoc => userDoc.data().isActive !== false);
     const gameSnaps = await Promise.all(
@@ -809,6 +826,10 @@ async function displayGamesTab() {
 
     await ensureLibraryName();
 
+    const isFresh = Date.now() - gamesLoadedAt < GAMES_REFRESH_MS;
+    if (isFresh && gamesLoadedFor === auth.currentUser?.uid) return;
+
+    const changesBefore = libraryChanges;
     showLoadingOverlay();
 
     try {
@@ -904,6 +925,7 @@ async function displayGamesTab() {
                 
                 // Build thumbnail and name elements
                 var thumbnailImg = document.createElement('img');
+                thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
                 thumbnailImg.src = game.thumbnail || './no-image.png';
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
@@ -1094,6 +1116,7 @@ async function displayGamesTab() {
             resultDiv.dataset.status = statusArray;
 
             var thumbnailImg = document.createElement('img');
+            thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
             thumbnailImg.src = game.thumbnail || './no-image.png';
             thumbnailImg.alt = game.name;
             thumbnailImg.className = 'thumbnail-img';
@@ -1227,6 +1250,11 @@ async function displayGamesTab() {
         hideLoadingOverlay();
 
         setUpGameFilter(gamesDiv, userUID);
+
+        if (libraryChanges === changesBefore) {
+            gamesLoadedAt = Date.now();
+            gamesLoadedFor = userUID;
+        }
     } catch (error) {
         console.error("Error fetching all games from Firestore:", error);
         alert("Failed to load games. Please try again later.");
@@ -1310,6 +1338,7 @@ async function searchLibrary(button) {
                 resultDiv.className = 'result-item';
 
                 const thumbnailImg = document.createElement('img');
+                thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
                 thumbnailImg.src = game.thumbnail || './no-image.png';
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
@@ -1517,12 +1546,14 @@ async function addGame(game) {
 	    status: game.status || [] // picks already made on other owners' copies
     });
 
+    markGamesChanged();
     console.log(`Created/updated doc in top-level collection ${userUID}: ${docName}`);
 }
 
 async function removeGame(game) {
   const userUID = auth.currentUser.uid;
   await deleteDoc(doc(db, userUID, game.docName));
+  markGamesChanged();
   console.log(`Deleted doc '${game.docName}' from collection '${userUID}'`);
 }
 
@@ -1551,10 +1582,7 @@ window.addEventListener("click", (event) => {
   }
 });
 
-let gameInfoRequest = 0;
-
-async function showGameInfoModal(game) {
-    const request = ++gameInfoRequest;
+function showGameInfoModal(game) {
     const modal = document.getElementById("userListModal");
     const list = document.createDocumentFragment();
 
@@ -1570,20 +1598,8 @@ async function showGameInfoModal(game) {
         list.appendChild(header);
 
         for (const uid of selectedUIDs) {
-            let displayName = "Unknown User";
-
-            try {
-                const userDoc = await getDoc(doc(db, "users", uid));
-                if (userDoc.exists()) {
-                    displayName =
-                        userDoc.data().libraryName || "Unknown User";
-                }
-            } catch (err) {
-                console.warn("Failed to fetch user", uid, err);
-            }
-
             const li = document.createElement("li");
-            li.textContent = displayName;
+            li.textContent = userNames.get(uid) || "Unknown User";
             list.appendChild(li);
         }
     }
@@ -1604,7 +1620,6 @@ async function showGameInfoModal(game) {
         });
     }
 
-    if (request !== gameInfoRequest) return; // A newer tap replaced this one
     document.getElementById("userList").replaceChildren(list);
     modal.style.display = "block";
 }
