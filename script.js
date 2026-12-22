@@ -9,29 +9,37 @@ const closeLoginModal = document.getElementById("closeLoginModal");
 const closeSignUpModal = document.getElementById("closeSignUpModal");
 const signUpButton = document.getElementById("signUpButton");
 const loginButton = document.getElementById("loginButton");
-const submitLoginButton = document.getElementById("submitLoginButton");
 const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
-let collectionAttempts = 0;
 const MAX_COLLECTION_ATTEMPTS = 3;
+
+// Last day of each Frog Con. Add the new date every year: "New" badges are
+// cleared 30 days after each one.
+const FROGCON_END_DATES = ["2026-02-01", "2027-01-31"];
+const NEW_BADGE_DAYS = 30;
 
 // Import Firebase modules
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
-import { getFirestore, collection, doc, query, where, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Get references to Firebase services
 const auth = getAuth(); // Uses the app initialized in index.html
 const db = getFirestore(); // Uses the same app
 
+// Settles once any sign-up in progress has saved the user's name
+let pendingSignUp = Promise.resolve();
+let nameCheckedFor = null; // UID already checked since the page loaded
+
 // Authentication Functions
-function signUp(email, password) {
-    createUserWithEmailAndPassword(auth, email, password)
+function signUp(email, password, libraryName) {
+    pendingSignUp = createUserWithEmailAndPassword(auth, email, password)
         .then(async (userCredential) => {
             const user = userCredential.user;
 
             // Create Firestore user document
             await setDoc(doc(db, "users", user.uid), {
                 isActive: true,
+                libraryName,
                 role: "user" // optional placeholder
             });
 
@@ -43,6 +51,29 @@ function signUp(email, password) {
             console.error("Error during signup:", error.message);
             alert("Sign-up failed, try again...");
         });
+}
+
+// Ask for a name if this user doesn't have one, at most once per page load.
+// Without it, their picks show as "Unknown User".
+async function ensureLibraryName() {
+    await pendingSignUp;
+
+    const user = auth.currentUser;
+    if (!user || nameCheckedFor === user.uid) return;
+    nameCheckedFor = user.uid;
+
+    try {
+        const userRef = doc(db, "users", user.uid);
+        const userDoc = await getDoc(userRef);
+        if (userDoc.exists() && userDoc.data().libraryName) return;
+
+        const libraryName = prompt("What name should others see on your library and your picks?")?.trim();
+        if (libraryName) {
+            await setDoc(userRef, { libraryName }, { merge: true });
+        }
+    } catch (err) {
+        console.error("Error checking library name:", err);
+    }
 }
 
 function login(email, password) {
@@ -88,7 +119,15 @@ onAuthStateChanged(auth, (user) => {
 
     // Call the appropriate function for the active tab
     if (activeTab === "Games") {
-        displayGamesTab();
+        if (user) {
+            displayGamesTab();
+        } else {
+            document.getElementById("Games").innerHTML =
+                "<h1>Make Your Selections</h1><p>Log in to see the games.</p>";
+        }
+    }
+    if (!user) {
+        document.getElementById("libraryResults").innerHTML = "";
     }
 });
 
@@ -126,6 +165,7 @@ signUpButton.addEventListener("click", () => {
 
 closeSignUpModal.addEventListener("click", () => {
     signUpModal.style.display = "none";
+    document.getElementById("signUpName").value = "";
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
@@ -144,7 +184,8 @@ document.getElementById("closeForgotPasswordModal").addEventListener("click", ()
 });
 
 // Send password reset email
-document.getElementById("submitForgotPasswordButton").addEventListener("click", () => {
+document.getElementById("forgotPasswordForm").addEventListener("submit", (event) => {
+    event.preventDefault(); // Stop the browser reloading the page
     const email = document.getElementById("forgotPasswordEmail").value;
 
     if (!email) {
@@ -154,7 +195,7 @@ document.getElementById("submitForgotPasswordButton").addEventListener("click", 
 
     sendPasswordResetEmail(auth, email) // Pass the auth instance as the first argument
         .then(() => {
-            alert("Password reset email sent! Please check your inbox.");
+            alert("If there is an account for that email, a reset link is on its way. Please check your inbox and spam folder.");
             document.getElementById("forgotPasswordModal").style.display = "none";
             document.getElementById("forgotPasswordEmail").value = ""; // Clear the email field
         })
@@ -173,6 +214,7 @@ window.addEventListener("click", (event) => {
     }
     if (event.target === signUpModal) {
         signUpModal.style.display = "none";
+        document.getElementById("signUpName").value = "";
         document.getElementById("signUpEmail").value = "";
         document.getElementById("signUpPassword").value = "";
         document.getElementById("confirmPassword").value = "";
@@ -184,7 +226,8 @@ window.addEventListener("click", (event) => {
 });
 
 // Handle login
-submitLoginButton.addEventListener("click", () => {
+document.getElementById("loginForm").addEventListener("submit", (event) => {
+    event.preventDefault();
     const email = document.getElementById("loginEmail").value;
     const password = document.getElementById("loginPassword").value;
 
@@ -197,10 +240,17 @@ submitLoginButton.addEventListener("click", () => {
 });
 
 // Handle sign-up
-submitSignUpButton.addEventListener("click", () => {
+document.getElementById("signUpForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const libraryName = document.getElementById("signUpName").value.trim();
     const email = document.getElementById("signUpEmail").value;
     const password = document.getElementById("signUpPassword").value;
     const confirmPassword = document.getElementById("confirmPassword").value;
+
+    if (!libraryName) {
+        alert("Please enter a name for others to see.");
+        return;
+    }
 
     if (password !== confirmPassword) {
         alert("Passwords do not match!");
@@ -209,9 +259,10 @@ submitSignUpButton.addEventListener("click", () => {
         return;
     }
 
-    signUp(email, password);
+    signUp(email, password, libraryName);
 
     // Clear the input fields after submission
+    document.getElementById("signUpName").value = "";
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
@@ -282,88 +333,89 @@ const BGG_SEARCH_URL =
 const BGG_DETAILS_URL =
   "https://getbgggamedetails-qj3gq57tma-uc.a.run.app";
 
-function getCollection() {
+async function getCollection() {
     if (!isLoggedIn()) return;
-  
-    const username = document.getElementById('bggUsername').value;
+
+    const username = document.getElementById('bggUsername').value.trim();
     const statusDiv = document.getElementById('statusMessage');
-  
+    const button = document.getElementById('getCollectionButton');
+
     if (!username) {
-      alert('Please Enter A Username.');
-      statusDiv.innerHTML = '';
-      return;
+        alert('Please Enter A Username.');
+        statusDiv.textContent = '';
+        return;
     }
-  
-    if (collectionAttempts === 0) {
-      statusDiv.innerHTML = 'Fetching Library...';
-    }
-  
-    collectionAttempts++;
-  
-    fetch(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`)
-      .then(response => response.text())
-      .then(str => {
-        const data = new DOMParser().parseFromString(str, "text/xml");
-        prepareData(data);
-      })
-      .catch(error => {
+
+    button.disabled = true; // One import at a time
+    statusDiv.textContent = 'Fetching Library...';
+
+    try {
+        const data = await fetchCollection(username, statusDiv);
+        if (data && auth.currentUser) {
+            prepareData(data);
+        }
+    } catch (error) {
         console.error(error);
-        statusDiv.innerHTML =
-          "Sorry, something went wrong. Please check your username or try again later.";
-      });
-}  
+        statusDiv.textContent = "Sorry, something went wrong. Please try again later.";
+    } finally {
+        button.disabled = false;
+    }
+}
+
+// Returns the collection XML, or null after telling the user why there is none.
+// BGG prepares collections in the background, so it may need a few tries.
+async function fetchCollection(username, statusDiv) {
+    for (let attempt = 1; attempt <= MAX_COLLECTION_ATTEMPTS; attempt++) {
+        const response = await fetch(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`);
+        if (!response.ok) throw new Error(`Collection request failed: ${response.status}`);
+        const data = new DOMParser().parseFromString(await response.text(), "text/xml");
+
+        if (data.getElementsByTagName('errors').length > 0) {
+            statusDiv.textContent = "BGG couldn't find that collection. Please check your username.";
+            return null;
+        }
+        if (data.getElementsByTagName('item').length > 0) return data;
+        if (data.getElementsByTagName('items').length > 0) {
+            statusDiv.textContent = "No games are marked as owned in that BGG collection.";
+            return null;
+        }
+
+        if (attempt < MAX_COLLECTION_ATTEMPTS) {
+            statusDiv.textContent =
+                `Library not ready yet. Retrying (${attempt}/${MAX_COLLECTION_ATTEMPTS})...`;
+            await new Promise(resolve => setTimeout(resolve, 10000));
+        }
+    }
+
+    statusDiv.textContent = "BGG is still preparing your library. Please try again in a few minutes.";
+    return null;
+}
 
 function prepareData(data) {
     const statusDiv = document.getElementById('statusMessage');
-
-    const items = data.getElementsByTagName('item');
-
-    // GUARD: No games yet (queued or empty collection)
-    if (!items || items.length === 0) {
-        if (collectionAttempts < MAX_COLLECTION_ATTEMPTS) {
-          statusDiv.innerHTML =
-            `Library not ready yet. Retrying (${collectionAttempts}/${MAX_COLLECTION_ATTEMPTS})...`;
-          setTimeout(getCollection, 10000);
-        } else {
-          statusDiv.innerHTML =
-            "Sorry, something went wrong. Please check your username or try again later.";
-          collectionAttempts = 0; // reset for next attempt
-        }
-        return;
-    }
-    
-    // SUCCESS — reset attempts
-    collectionAttempts = 0;
-
-    const userUID = auth.currentUser.uid;
     statusDiv.innerHTML = 'Sorting Library...';
-  
+
     // 1) Build extractedData from BGG XML
     const extractedData = [];
-  
-    for (let i = 0; i < items.length; i++) {
-      const name = items[i].getElementsByTagName('name')[0].textContent;
-      const objectId = items[i].getAttribute('objectid');
-      const objectIdNum = Number(objectId);
-  
-      let thumbnail = './no-image.png';
-      const thumbnailElements = items[i].getElementsByTagName('thumbnail');
-      if (thumbnailElements.length > 0) {
-        thumbnail = thumbnailElements[0].textContent;
-      }
-  
-      const status = [];
-      const newGame = 'Y';
-  
+    const seenIds = new Set(); // BGG lists a game once per copy owned
+
+    for (const item of data.getElementsByTagName('item')) {
+      // Editions are nested <item> elements without an objectid; skip them
+      const objectId = Number(item.getAttribute('objectid'));
+      if (!objectId || seenIds.has(objectId)) continue;
+      seenIds.add(objectId);
+
+      const thumbnailElement = item.getElementsByTagName('thumbnail')[0];
+
       extractedData.push({
-        name,
-        objectId: objectIdNum,
-        thumbnail,
-        status,
-        newGame
+        name: item.getElementsByTagName('name')[0].textContent,
+        objectId,
+        thumbnail: thumbnailElement ? thumbnailElement.textContent : './no-image.png',
+        status: [],
+        newGame: 'Y'
       });
     }
-  
+
     // Show the first 10 game names for confirmation
     const firstSet = extractedData.slice(0, 10).map(g => g.name).join('\n');
     const confirmation = confirm(
@@ -380,15 +432,7 @@ function prepareData(data) {
     fetchUserGames().then(async (existingGames) => {
         // existingGames: array of { name, objectId, thumbnail, owners, ... }
         
-        // If user has zero existing games, prompt once for library name
-        if (existingGames.length === 0) {
-            const libraryName = prompt(
-            "This is your first game! What would you like others to see your library called?"
-            );
-            if (libraryName) {
-                await setDoc(doc(db, "users", userUID), { libraryName }, { merge: true });
-            }
-        }
+        await ensureLibraryName();
 
         // 3) Remove user ownership for any existing games not in new extractedData
         const newObjectIds = extractedData.map(g => g.objectId);
@@ -396,11 +440,11 @@ function prepareData(data) {
             !newObjectIds.includes(g.objectId)
         );
 
-        gamesToRemove.forEach(game => {
+        for (const game of gamesToRemove) {
             if (confirm(`Remove "${game.name}" from your ownership?`)) {
-            removeGame(game);
+                await removeGame(game);
             }
-        });
+        }
 
         // 4) Add new games from extractedData that user doesn't already own
         const existingObjectIds = existingGames.map(g => g.objectId);
@@ -409,7 +453,8 @@ function prepareData(data) {
         );
 
         if (uniqueGames.length > 0) {
-            const addPromises = uniqueGames.map(g => addGame(g));
+            const picks = await fetchExistingPicks([...new Set(uniqueGames.map(g => g.objectId))]);
+            const addPromises = uniqueGames.map(g => addGame({ ...g, status: picks.get(g.objectId) }));
             Promise.all(addPromises)
             .then(() => {
                 alert(`${uniqueGames.length} new game(s) added to your ownership.`);
@@ -426,8 +471,8 @@ function prepareData(data) {
         }
     })
     .catch(error => {
-        console.error('Error fetching user-owned games:', error);
-        alert('An error occurred while fetching your games. Please try again.');
+        console.error('Error importing games:', error);
+        alert('An error occurred while importing your games. Please try again.');
         statusDiv.innerHTML = '';
     });
 }
@@ -453,31 +498,50 @@ async function fetchUserGames() {
   return gamesArray;
 }
 
+// The most recent day on which "New" badges were cleared
+function getNewBadgeCutoff() {
+    const cutoffs = FROGCON_END_DATES.map(endDate => {
+        const cutoff = new Date(`${endDate}T00:00:00`);
+        cutoff.setDate(cutoff.getDate() + NEW_BADGE_DAYS);
+        return cutoff;
+    });
+    const now = new Date();
+    return new Date(Math.max(0, ...cutoffs.filter(cutoff => cutoff <= now)));
+}
+
+// Games saved before v2.27 have no addedAt date and count as not new
+function isNewGame(gameData, cutoff) {
+    return gameData.newGame === "Y" && !!gameData.addedAt && gameData.addedAt.toDate() >= cutoff;
+}
+
 async function fetchAllGames() {
+    const newBadgeCutoff = getNewBadgeCutoff();
+
+
     // Get all users (to know their UID and libraryName)
     const usersSnap = await getDocs(collection(db, "users"));
     let gameMap = new Map(); // key: objectId, value: game data plus owner info
   
-    // For each user, load their personal top-level collection
-    for (const userDoc of usersSnap.docs) {
-      const userData = userDoc.data();
+    // Load every active user's top-level collection at the same time
+    const activeUsers = usersSnap.docs.filter(userDoc => userDoc.data().isActive !== false);
+    const gameSnaps = await Promise.all(
+      activeUsers.map(userDoc => getDocs(collection(db, userDoc.id)))
+    );
 
-      // Skip inactive users
-      if (userData.isActive === false) continue;
-
+    activeUsers.forEach((userDoc, index) => {
       const userUID = userDoc.id;
       const libraryName = userDoc.data().libraryName || "(No Library Name)";
-      const userGamesSnap = await getDocs(collection(db, userUID));
-  
-      userGamesSnap.forEach(gameDoc => {
+
+      gameSnaps[index].forEach(gameDoc => {
         const gData = gameDoc.data();
         // Save additional info for grouping later
         gData.ownerUID = userUID;
         gData.libraryName = libraryName;
         gData.docName = gameDoc.id;
+        gData.newGame = isNewGame(gData, newBadgeCutoff) ? "Y" : "N";
         const objectId = gData.objectId;
         const status = Array.isArray(gData.status) ? gData.status : [];
-        const copy = { ownerUID: userUID, docName: gameDoc.id };
+        const copy = { ownerUID: userUID, docName: gameDoc.id, status };
   
         if (gameMap.has(objectId)) {
             const existing = gameMap.get(objectId);
@@ -488,6 +552,8 @@ async function fetchAllGames() {
             // Picks may be stored on any owner's copy, so combine them
             existing.status = [...new Set([...existing.status, ...status])];
             existing.copies.push(copy);
+            // A shared game is only new if every owner's copy is new
+            if (gData.newGame === "N") existing.newGame = "N";
           } else {
             gData.status = status;
             gData.copies = [copy]; // every owner's document for this game
@@ -495,47 +561,103 @@ async function fetchAllGames() {
           }
           
       });
-    }
+    });
     // Return as an array
     return Array.from(gameMap.values());
 }  
 
-function fetchGameDetails(gameId) {
-    fetch(`${BGG_DETAILS_URL}?id=${gameId}`)
-        .then(response => response.text())
-        .then(str => (new window.DOMParser()).parseFromString(str, "text/xml"))
-        .then(data => {
-            var items = data.getElementsByTagName('item');
-            if (items.length > 0) {
-                var objectId = items[0].getAttribute('id');
-                var thumbnails = items[0].getElementsByTagName('thumbnail');
-                if (thumbnails.length > 0) {
-                    var thumbnailUrl = thumbnails[0].textContent;
-                    var thumbnailImg = document.getElementById('thumbnail-' + objectId);
-                    if (thumbnailImg) {
-                        thumbnailImg.src = thumbnailUrl;
-                        thumbnailImg.style.display = 'block'; // Make it visible
-                    }
-                }
+// Look up who has already picked these games on other owners' copies.
+// Returns a Map of objectId -> array of user UIDs.
+async function fetchExistingPicks(objectIds) {
+    const picks = new Map(objectIds.map(id => [id, new Set()]));
+    const usersSnap = await getDocs(collection(db, "users"));
+    const lookups = [];
+
+    for (const userDoc of usersSnap.docs) {
+        if (userDoc.data().isActive === false) continue;
+
+        // Firestore allows at most 30 values in an "in" query
+        for (let i = 0; i < objectIds.length; i += 30) {
+            lookups.push(getDocs(query(
+                collection(db, userDoc.id),
+                where("objectId", "in", objectIds.slice(i, i + 30))
+            )));
+        }
+    }
+
+    for (const snapshot of await Promise.all(lookups)) {
+        snapshot.forEach(gameDoc => {
+            const { objectId, status } = gameDoc.data();
+            if (Array.isArray(status)) {
+                status.forEach(uid => picks.get(objectId).add(uid));
             }
-        })
-        .catch(error => console.error('Error fetching game details:', error));
+        });
+    }
+
+    return new Map([...picks].map(([id, uids]) => [id, [...uids]]));
 }
 
-function searchGames(button) {
+// Fill in picks missing from the current user's own copies of shared games,
+// so they are kept if the other owners remove the game.
+async function syncMyCopies(allGames, userUID) {
+    const updates = [];
+    for (const game of allGames) {
+        for (const copy of game.copies) {
+            if (copy.ownerUID !== userUID) continue;
+            const missing = game.status.filter(uid => !copy.status.includes(uid));
+            if (missing.length > 0) {
+                updates.push(updateDoc(doc(db, userUID, copy.docName), {
+                    status: arrayUnion(...missing)
+                }));
+            }
+        }
+    }
+    await Promise.all(updates);
+}
+
+// Returns the game's thumbnail URL, or a placeholder if there isn't one
+async function fetchThumbnail(gameId) {
+    try {
+        const response = await fetch(`${BGG_DETAILS_URL}?id=${gameId}`);
+        const data = new DOMParser().parseFromString(await response.text(), "text/xml");
+        const thumbnail = data.getElementsByTagName('thumbnail')[0];
+        if (thumbnail) return thumbnail.textContent;
+    } catch (error) {
+        console.error('Error fetching game details:', error);
+    }
+    return './no-image.png';
+}
+
+async function searchGames(button) {
     if (!isLoggedIn()) return;
 
-    var query = document.getElementById('bggSearchQuery').value;
-    fetch(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`)
-        .then(response => response.text())
-        .then(str => (new window.DOMParser()).parseFromString(str, "text/xml"))
-        .then(data => displaySearchResults(data, button));
+    const query = document.getElementById('bggSearchQuery').value.trim();
+    if (!query) {
+        alert('Please enter a game to search for.');
+        return;
+    }
+
+    try {
+        const response = await fetch(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`);
+        if (!response.ok) throw new Error(`Search failed: ${response.status}`);
+        const data = new DOMParser().parseFromString(await response.text(), "text/xml");
+        if (data.getElementsByTagName('items').length === 0) throw new Error('Unexpected search response');
+        displaySearchResults(data, button);
+    } catch (error) {
+        console.error('Error searching games:', error);
+        document.getElementById('searchResults').textContent = 'Search failed. Please try again later.';
+    }
 }
 
 function displaySearchResults(data, button) {
     var items = data.getElementsByTagName('item');
     var resultsDiv = document.getElementById('searchResults');
     resultsDiv.innerHTML = ''; // Clear previous results
+
+    if (items.length === 0) {
+        resultsDiv.textContent = 'No games found.';
+        return;
+    }
 
     var rowDiv = document.createElement('div');
     rowDiv.className = 'result-row';
@@ -550,7 +672,6 @@ function displaySearchResults(data, button) {
         resultDiv.className = 'result-item'; // CSS class for styling
 
         var thumbnailImg = document.createElement('img');
-        thumbnailImg.id = 'thumbnail-' + objectId; // Unique ID for the thumbnail
         thumbnailImg.alt = 'Loading thumbnail...';
         thumbnailImg.className = 'thumbnail-img'; // CSS class for styling
 
@@ -564,13 +685,15 @@ function displaySearchResults(data, button) {
         var status = [];
 	    var newGame = 'Y';
 
+        // Fetch and display the thumbnail
+        const image = thumbnailImg;
+        const thumbnailPromise = fetchThumbnail(objectId);
+        thumbnailPromise.then(url => { image.src = url; });
+
         // Setup click event
-        resultDiv.onclick = createClickHandler(name, objectId, thumbnailImg, status, newGame, resultDiv);
+        resultDiv.onclick = createClickHandler(name, objectId, thumbnailPromise, status, newGame, resultDiv);
 
         rowDiv.appendChild(resultDiv);
-
-        // Fetch and display game details including the thumbnail
-        fetchGameDetails(objectId);
     }
 
     button.scrollIntoView({ behavior: 'smooth' });
@@ -579,12 +702,21 @@ function displaySearchResults(data, button) {
 async function displayGamesTab() {
     if (!isLoggedIn()) return;
 
+    await ensureLibraryName();
+
     showLoadingOverlay();
 
     try {
         // Fetch all games from every user's top-level collection.
         const allGames = await fetchAllGames();
+        if (!auth.currentUser) { // Logged out while loading
+            hideLoadingOverlay();
+            return;
+        }
         const userUID = auth.currentUser ? auth.currentUser.uid : null;
+        // Runs in the background; the page doesn't need to wait for it
+        syncMyCopies(allGames, userUID).catch(err =>
+            console.error("Error syncing picks to your copies:", err));
         var gamesDiv = document.getElementById('Games');
         gamesDiv.innerHTML = '<h1>Make Your Selections</h1>'; // Clear previous content and add title
 
@@ -662,7 +794,7 @@ async function displayGamesTab() {
                 
                 // Build thumbnail and name elements
                 var thumbnailImg = document.createElement('img');
-                thumbnailImg.src = game.thumbnail;
+                thumbnailImg.src = game.thumbnail || './no-image.png';
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
 
@@ -847,7 +979,7 @@ async function displayGamesTab() {
             resultDiv.dataset.status = statusArray;
 
             var thumbnailImg = document.createElement('img');
-            thumbnailImg.src = game.thumbnail;
+            thumbnailImg.src = game.thumbnail || './no-image.png';
             thumbnailImg.alt = game.name;
             thumbnailImg.className = 'thumbnail-img';
 
@@ -866,23 +998,6 @@ async function displayGamesTab() {
                     width: 40px; 
                     height: 40px;
                 `;
-                resultDiv.appendChild(newGameIndicator);
-            }
-
-            if (game.newGame === "Y") {
-                // Create a "New Game" indicator
-                const newGameIndicator = document.createElement('img');
-                newGameIndicator.src = './new.png'; // Path to the "new game" icon
-                newGameIndicator.alt = 'New Game';
-                newGameIndicator.style = `
-                    position: absolute; 
-                    top: -10px; 
-                    left: -10px; 
-                    width: 40px; 
-                    height: 40px; 
-                `;
-            
-                // Append the "New Game" indicator to the resultDiv
                 resultDiv.appendChild(newGameIndicator);
             }
 
@@ -1368,7 +1483,7 @@ function toggleOwnerGames(ownerDiv) {
     }
 }
 
-function createClickHandler(name, objectId, thumbnailImg, status, newGame, resultDiv) {
+function createClickHandler(name, objectId, thumbnailPromise, status, newGame, resultDiv) {
     if (!isLoggedIn()) return;
 
     return async function() {
@@ -1377,7 +1492,7 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
         const singleGame = {
             name,
             objectId: Number(objectId),
-            thumbnail: thumbnailImg.src,
+            thumbnail: await thumbnailPromise, // May still be loading
             status,
             newGame
         };
@@ -1385,23 +1500,15 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
         // 1) Fetch the user's games
         const existingGames = await fetchUserGames();
 
-        // 2) If the user owns no games, prompt for a library name once
-        if (existingGames.length === 0) {
-            const libraryName = prompt(
-            "This is your first game! What would you like others to see your library called?"
-            );
-            if (libraryName) {
-            const userUID = auth.currentUser.uid;
-            await setDoc(doc(db, "users", userUID), { libraryName }, { merge: true });
-            console.log(`Library name set to "${libraryName}" for UID ${userUID}`);
-            }
-        }
+        // 2) Make sure the user has a name to show others
+        await ensureLibraryName();
 
         // 3) Check if user already owns this specific game
         const existingObjectIds = existingGames.map(g => g.objectId);
         if (!existingObjectIds.includes(singleGame.objectId)) {
             // Not owned: add the game
-            await addGame(singleGame);
+            const picks = await fetchExistingPicks([singleGame.objectId]);
+            await addGame({ ...singleGame, status: picks.get(singleGame.objectId) });
             console.log("Game added to Firestore:", singleGame.name);
         } else {
             // Already owned
@@ -1422,10 +1529,19 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
 function createRemoveClickHandler(game, resultDiv) {
     if (!isLoggedIn()) return;
     
-    return function() {
-        removeGame(game);
+    return async function() {
+        if (!confirm(`Remove "${game.name}" from your library?`)) return;
+
+        try {
+            await removeGame(game);
+        } catch (error) {
+            console.error("Error removing game:", error);
+            alert(`"${game.name}" was not removed. Please try again.`);
+            return;
+        }
 
         // Apply CSS animation
+        resultDiv.onclick = null;
         resultDiv.style.backgroundColor = 'red';
         resultDiv.style.animation = 'spin-shrink-fade 1s ease-out forwards';
 
@@ -1532,7 +1648,8 @@ async function addGame(game) {
 	    objectId: game.objectId,
 	    thumbnail: game.thumbnail,
 	    newGame: game.newGame || "N",
-	    status: []
+	    addedAt: serverTimestamp(),
+	    status: game.status || [] // picks already made on other owners' copies
     });
 
     console.log(`Created/updated doc in top-level collection ${userUID}: ${docName}`);
@@ -1540,15 +1657,8 @@ async function addGame(game) {
 
 async function removeGame(game) {
   const userUID = auth.currentUser.uid;
-  const docName = sanitizeDocName(game.name) + "_" + game.objectId;
-  const docRef = doc(db, userUID, docName);
-
-  try {
-    await deleteDoc(docRef);
-    console.log(`Deleted doc '${docName}' from collection '${userUID}'`);
-  } catch (error) {
-    console.error(`Error deleting doc ${docName} in collection ${userUID}:`, error);
-  }
+  await deleteDoc(doc(db, userUID, game.docName));
+  console.log(`Deleted doc '${game.docName}' from collection '${userUID}'`);
 }
 
 function showLoadingOverlay() {
@@ -1576,11 +1686,12 @@ window.addEventListener("click", (event) => {
   }
 });
 
-async function showGameInfoModal(game) {
-    const modal = document.getElementById("userListModal");
-    const list = document.getElementById("userList");
+let gameInfoRequest = 0;
 
-    list.innerHTML = "";
+async function showGameInfoModal(game) {
+    const request = ++gameInfoRequest;
+    const modal = document.getElementById("userListModal");
+    const list = document.createDocumentFragment();
 
     // Selected By
     const selectedUIDs = Array.isArray(game.status) ? game.status : [];
@@ -1628,5 +1739,7 @@ async function showGameInfoModal(game) {
         });
     }
 
+    if (request !== gameInfoRequest) return; // A newer tap replaced this one
+    document.getElementById("userList").replaceChildren(list);
     modal.style.display = "block";
 }
