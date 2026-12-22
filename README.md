@@ -19,7 +19,7 @@ The Firebase project is `frogcon-a9770`. It must be on the **Blaze** plan, or th
 
 1. In `index.html`, update the year, dates and times on the home page. This repo is public, so don't add the street address.
 2. In `script.js`, add the new end date to `FROGCON_END_DATES`. "New" badges are cleared 30 days after each date.
-3. In the Firebase console, under Firestore → `users`, set `isActive` to `false` for anyone not coming, and `true` for anyone returning. First ask the other owners of their games to open the Games tab, so picks are copied to their own copies.
+3. In the Firebase console, under Firestore → `users`, set `isActive` to `false` to hide the games of anyone not coming, and `true` for anyone returning. People can also hide their own games in Account settings.
 4. Clear last year's picks (see below).
 5. Test on the live site: log in, search for a game, import a collection, and pick a game.
 
@@ -123,7 +123,7 @@ Then ask them to use "Forgot your password?" with the new email. Delete the key 
 
 ## How the data is stored
 
-- `users/{uid}`: `libraryName` (the name others see), `isActive` and `role`.
+- `users/{uid}`: `libraryName` (the name others see), `gamesHidden` (set by the user in Account settings), `isActive` (set by you in the Firebase console) and `role`. A user's games only show if `isActive` isn't `false` and `gamesHidden` isn't `true`.
 - `{uid}/{game}`: one collection per person, named after their user ID, with one document per game. `status` lists the IDs of everyone who picked it.
 
 When several people own the same game, each has their own copy. The site combines the picks from all copies and saves each new pick to all of them.
