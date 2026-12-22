@@ -520,7 +520,7 @@ async function getCollection() {
     try {
         const data = await fetchCollection(username, statusDiv);
         if (data && auth.currentUser) {
-            prepareData(data);
+            await prepareData(data);
         }
     } catch (error) {
         console.error(error);
@@ -559,7 +559,7 @@ async function fetchCollection(username, statusDiv) {
     return null;
 }
 
-function prepareData(data) {
+async function prepareData(data) {
     const statusDiv = document.getElementById('statusMessage');
     statusDiv.innerHTML = 'Sorting Library...';
 
@@ -597,52 +597,78 @@ function prepareData(data) {
     // 2) If confirmed, fetch user's Firestore games (via UID)
     statusDiv.innerHTML = 'Loading Library...';
   
-    fetchUserGames().then(async (existingGames) => {
-        // existingGames: array of { name, objectId, thumbnail, owners, ... }
-        
-        await ensureLibraryName();
+    const existingGames = await fetchUserGames();
+    await ensureLibraryName();
 
-        // 3) Remove user ownership for any existing games not in new extractedData
-        const newObjectIds = extractedData.map(g => g.objectId);
-        const gamesToRemove = existingGames.filter(g =>
-            !newObjectIds.includes(g.objectId)
-        );
+    // 3) Offer to remove existing games that aren't in the collection
+    const newObjectIds = extractedData.map(g => g.objectId);
+    const missingGames = existingGames.filter(g => !newObjectIds.includes(g.objectId));
+    const remove = missingGames.length > 0 && confirmRemovals(missingGames);
 
-        if (gamesToRemove.length > 0 && confirmRemovals(gamesToRemove)) {
-            await Promise.all(gamesToRemove.map(removeGame));
-        }
+    // 4) Find the games that the user doesn't already own
+    const existingObjectIds = existingGames.map(g => g.objectId);
+    const newGames = extractedData.filter(g => !existingObjectIds.includes(g.objectId));
 
-        // 4) Add new games from extractedData that user doesn't already own
-        const existingObjectIds = existingGames.map(g => g.objectId);
-        const uniqueGames = extractedData.filter(g =>
-            !existingObjectIds.includes(g.objectId)
-        );
+    statusDiv.textContent = 'Updating Library...';
+    const picks = newGames.length > 0
+        ? await fetchExistingPicks(newGames.map(g => g.objectId))
+        : new Map();
 
-        if (uniqueGames.length > 0) {
-            const picks = await fetchExistingPicks([...new Set(uniqueGames.map(g => g.objectId))]);
-            const addPromises = uniqueGames.map(g => addGame({ ...g, status: picks.get(g.objectId) }));
-            Promise.all(addPromises)
-            .then(() => {
-                alert(`${uniqueGames.length} new game(s) added to your ownership.`);
-                statusDiv.innerHTML = '';
-            })
-            .catch(error => {
-                console.error('Error adding games:', error);
-                alert('Failed to add some games. See console for details.');
-                statusDiv.innerHTML = '';
-            });
-        } else {
-            alert('No new games to add.');
-            statusDiv.innerHTML = '';
-        }
-    })
-    .catch(error => {
-        console.error('Error importing games:', error);
-        alert('An error occurred while importing your games. Please try again.');
-        statusDiv.innerHTML = '';
+    const removals = await runForEach(remove ? missingGames : [], removeGame);
+    const additions = await runForEach(newGames, g =>
+        addGame({ ...g, status: picks.get(g.objectId) }));
+
+    showImportSummary(statusDiv, {
+        'Removed': removals.done,
+        'Not in your BGG collection, but kept': remove ? [] : missingGames,
+        'Could not be removed': removals.failed,
+        'Added': additions.done,
+        'Could not be added': additions.failed
     });
+
+    const failed = removals.failed.length + additions.failed.length;
+    alert(`Import finished: ${additions.done.length} added, ${removals.done.length} removed` +
+        (failed > 0 ? `, ${failed} failed. Please try again.` : '.') +
+        "\n\nThe full list is under the Get Collection button.");
 }
-  
+
+// Run an action on every game, and report which ones worked
+async function runForEach(games, action) {
+    const results = await Promise.allSettled(games.map(action));
+    results.filter(result => result.status === 'rejected')
+        .forEach(result => console.error('Import error:', result.reason));
+    return {
+        done: games.filter((_, i) => results[i].status === 'fulfilled'),
+        failed: games.filter((_, i) => results[i].status === 'rejected')
+    };
+}
+
+// List what an import changed. Click a heading to open or close its list.
+function showImportSummary(statusDiv, groups) {
+    statusDiv.textContent = '';
+    for (const [title, games] of Object.entries(groups)) {
+        if (games.length === 0) continue;
+
+        const details = document.createElement('details');
+        details.className = 'import-summary';
+        details.open = title !== 'Added'; // This one can be very long
+        const summary = document.createElement('summary');
+        summary.textContent = `${title}: ${games.length}`;
+        const list = document.createElement('ul');
+        games.map(game => game.name).sort((a, b) => a.localeCompare(b)).forEach(name => {
+            const item = document.createElement('li');
+            item.textContent = name;
+            list.appendChild(item);
+        });
+        details.append(summary, list);
+        statusDiv.appendChild(details);
+    }
+
+    if (!statusDiv.hasChildNodes()) {
+        statusDiv.textContent = 'Your library already matches this BGG collection.';
+    }
+}
+
 // Ask once about all the games that aren't in the imported collection
 function confirmRemovals(games) {
     const maxNames = 15; // Keeps the popup short enough to read
