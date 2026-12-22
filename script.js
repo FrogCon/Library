@@ -13,9 +13,14 @@ const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
 const MAX_COLLECTION_ATTEMPTS = 3;
 
+// Last day of each Frog Con. Add the new date every year: "New" badges are
+// cleared 30 days after each one.
+const FROGCON_END_DATES = ["2026-02-01", "2027-01-31"];
+const NEW_BADGE_DAYS = 30;
+
 // Import Firebase modules
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
-import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Get references to Firebase services
 const auth = getAuth(); // Uses the app initialized in index.html
@@ -493,7 +498,26 @@ async function fetchUserGames() {
   return gamesArray;
 }
 
+// The most recent day on which "New" badges were cleared
+function getNewBadgeCutoff() {
+    const cutoffs = FROGCON_END_DATES.map(endDate => {
+        const cutoff = new Date(`${endDate}T00:00:00`);
+        cutoff.setDate(cutoff.getDate() + NEW_BADGE_DAYS);
+        return cutoff;
+    });
+    const now = new Date();
+    return new Date(Math.max(0, ...cutoffs.filter(cutoff => cutoff <= now)));
+}
+
+// Games saved before v2.27 have no addedAt date and count as not new
+function isNewGame(gameData, cutoff) {
+    return gameData.newGame === "Y" && !!gameData.addedAt && gameData.addedAt.toDate() >= cutoff;
+}
+
 async function fetchAllGames() {
+    const newBadgeCutoff = getNewBadgeCutoff();
+
+
     // Get all users (to know their UID and libraryName)
     const usersSnap = await getDocs(collection(db, "users"));
     let gameMap = new Map(); // key: objectId, value: game data plus owner info
@@ -514,6 +538,7 @@ async function fetchAllGames() {
         gData.ownerUID = userUID;
         gData.libraryName = libraryName;
         gData.docName = gameDoc.id;
+        gData.newGame = isNewGame(gData, newBadgeCutoff) ? "Y" : "N";
         const objectId = gData.objectId;
         const status = Array.isArray(gData.status) ? gData.status : [];
         const copy = { ownerUID: userUID, docName: gameDoc.id, status };
@@ -527,6 +552,8 @@ async function fetchAllGames() {
             // Picks may be stored on any owner's copy, so combine them
             existing.status = [...new Set([...existing.status, ...status])];
             existing.copies.push(copy);
+            // A shared game is only new if every owner's copy is new
+            if (gData.newGame === "N") existing.newGame = "N";
           } else {
             gData.status = status;
             gData.copies = [copy]; // every owner's document for this game
@@ -1621,6 +1648,7 @@ async function addGame(game) {
 	    objectId: game.objectId,
 	    thumbnail: game.thumbnail,
 	    newGame: game.newGame || "N",
+	    addedAt: serverTimestamp(),
 	    status: game.status || [] // picks already made on other owners' copies
     });
 
