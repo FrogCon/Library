@@ -17,7 +17,7 @@ const MAX_COLLECTION_ATTEMPTS = 3;
 
 // Import Firebase modules
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
-import { getFirestore, collection, doc, query, where, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Get references to Firebase services
 const auth = getAuth(); // Uses the app initialized in index.html
@@ -409,7 +409,8 @@ function prepareData(data) {
         );
 
         if (uniqueGames.length > 0) {
-            const addPromises = uniqueGames.map(g => addGame(g));
+            const picks = await fetchExistingPicks([...new Set(uniqueGames.map(g => g.objectId))]);
+            const addPromises = uniqueGames.map(g => addGame({ ...g, status: picks.get(g.objectId) }));
             Promise.all(addPromises)
             .then(() => {
                 alert(`${uniqueGames.length} new game(s) added to your ownership.`);
@@ -477,7 +478,7 @@ async function fetchAllGames() {
         gData.docName = gameDoc.id;
         const objectId = gData.objectId;
         const status = Array.isArray(gData.status) ? gData.status : [];
-        const copy = { ownerUID: userUID, docName: gameDoc.id };
+        const copy = { ownerUID: userUID, docName: gameDoc.id, status };
   
         if (gameMap.has(objectId)) {
             const existing = gameMap.get(objectId);
@@ -499,6 +500,55 @@ async function fetchAllGames() {
     // Return as an array
     return Array.from(gameMap.values());
 }  
+
+// Look up who has already picked these games on other owners' copies.
+// Returns a Map of objectId -> array of user UIDs.
+async function fetchExistingPicks(objectIds) {
+    const picks = new Map(objectIds.map(id => [id, new Set()]));
+    const usersSnap = await getDocs(collection(db, "users"));
+    const lookups = [];
+
+    for (const userDoc of usersSnap.docs) {
+        if (userDoc.data().isActive === false) continue;
+
+        // Firestore allows at most 30 values in an "in" query
+        for (let i = 0; i < objectIds.length; i += 30) {
+            lookups.push(getDocs(query(
+                collection(db, userDoc.id),
+                where("objectId", "in", objectIds.slice(i, i + 30))
+            )));
+        }
+    }
+
+    for (const snapshot of await Promise.all(lookups)) {
+        snapshot.forEach(gameDoc => {
+            const { objectId, status } = gameDoc.data();
+            if (Array.isArray(status)) {
+                status.forEach(uid => picks.get(objectId).add(uid));
+            }
+        });
+    }
+
+    return new Map([...picks].map(([id, uids]) => [id, [...uids]]));
+}
+
+// Fill in picks missing from the current user's own copies of shared games,
+// so they are kept if the other owners remove the game.
+async function syncMyCopies(allGames, userUID) {
+    const updates = [];
+    for (const game of allGames) {
+        for (const copy of game.copies) {
+            if (copy.ownerUID !== userUID) continue;
+            const missing = game.status.filter(uid => !copy.status.includes(uid));
+            if (missing.length > 0) {
+                updates.push(updateDoc(doc(db, userUID, copy.docName), {
+                    status: arrayUnion(...missing)
+                }));
+            }
+        }
+    }
+    await Promise.all(updates);
+}
 
 function fetchGameDetails(gameId) {
     fetch(`${BGG_DETAILS_URL}?id=${gameId}`)
@@ -585,6 +635,9 @@ async function displayGamesTab() {
         // Fetch all games from every user's top-level collection.
         const allGames = await fetchAllGames();
         const userUID = auth.currentUser ? auth.currentUser.uid : null;
+        // Runs in the background; the page doesn't need to wait for it
+        syncMyCopies(allGames, userUID).catch(err =>
+            console.error("Error syncing picks to your copies:", err));
         var gamesDiv = document.getElementById('Games');
         gamesDiv.innerHTML = '<h1>Make Your Selections</h1>'; // Clear previous content and add title
 
@@ -1401,7 +1454,8 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
         const existingObjectIds = existingGames.map(g => g.objectId);
         if (!existingObjectIds.includes(singleGame.objectId)) {
             // Not owned: add the game
-            await addGame(singleGame);
+            const picks = await fetchExistingPicks([singleGame.objectId]);
+            await addGame({ ...singleGame, status: picks.get(singleGame.objectId) });
             console.log("Game added to Firestore:", singleGame.name);
         } else {
             // Already owned
@@ -1532,7 +1586,7 @@ async function addGame(game) {
 	    objectId: game.objectId,
 	    thumbnail: game.thumbnail,
 	    newGame: game.newGame || "N",
-	    status: []
+	    status: game.status || [] // picks already made on other owners' copies
     });
 
     console.log(`Created/updated doc in top-level collection ${userUID}: ${docName}`);
