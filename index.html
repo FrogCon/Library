@@ -44,6 +44,22 @@
                 color: #0056b3;
             }
 
+            /* Side by side on wide screens, so the window isn't too tall */
+            @media (min-width: 700px) {
+                #accountModal .modal-content {
+                    max-width: 700px;
+                }
+
+                .account-forms {
+                    display: flex;
+                    gap: 40px;
+                }
+
+                .account-forms > div {
+                    flex: 1;
+                }
+            }
+
             .form-note {
                 margin: 0 0 15px;
                 font-size: 14px;
@@ -90,7 +106,7 @@
             
             .modal-content {
                 background-color: #fefefe;
-                margin: 15% auto;
+                margin: 5vh auto 70px; /* Leaves room for the footer */
                 padding: 20px;
                 border: 1px solid #888;
                 width: 80%;
@@ -485,25 +501,31 @@
             <div class="modal-content">
                 <span id="closeAccountModal" class="close">&times;</span>
                 <h2>Account Settings</h2>
-                <h3>Change Email</h3>
-                <form id="changeEmailForm">
-                    <p class="form-note">We'll send a link to your new email. Your email only changes once you click it.</p>
-                    <label for="newEmail">New email:</label>
-                    <input type="email" id="newEmail" autocomplete="email" required>
-                    <label for="emailCurrentPassword">Current password:</label>
-                    <input type="password" id="emailCurrentPassword" autocomplete="current-password" required>
-                    <button id="submitChangeEmailButton" type="submit">Send Link</button>
-                </form>
-                <h3>Change Password</h3>
-                <form id="changePasswordForm">
-                    <label for="passwordCurrentPassword">Current password:</label>
-                    <input type="password" id="passwordCurrentPassword" autocomplete="current-password" required>
-                    <label for="newPassword">New password:</label>
-                    <input type="password" id="newPassword" autocomplete="new-password" required>
-                    <label for="confirmNewPassword">Confirm new password:</label>
-                    <input type="password" id="confirmNewPassword" autocomplete="new-password" required>
-                    <button id="submitChangePasswordButton" type="submit">Change Password</button>
-                </form>
+                <div class="account-forms">
+                    <div>
+                        <h3>Change Email</h3>
+                        <form id="changeEmailForm">
+                            <p class="form-note">We'll send a link to your new email. Your email only changes once you click it.</p>
+                            <label for="newEmail">New email:</label>
+                            <input type="email" id="newEmail" autocomplete="email" required>
+                            <label for="emailCurrentPassword">Current password:</label>
+                            <input type="password" id="emailCurrentPassword" autocomplete="current-password" required>
+                            <button id="submitChangeEmailButton" type="submit">Send Link</button>
+                        </form>
+                    </div>
+                    <div>
+                        <h3>Change Password</h3>
+                        <form id="changePasswordForm">
+                            <label for="passwordCurrentPassword">Current password:</label>
+                            <input type="password" id="passwordCurrentPassword" autocomplete="current-password" required>
+                            <label for="newPassword">New password:</label>
+                            <input type="password" id="newPassword" autocomplete="new-password" required>
+                            <label for="confirmNewPassword">Confirm new password:</label>
+                            <input type="password" id="confirmNewPassword" autocomplete="new-password" required>
+                            <button id="submitChangePasswordButton" type="submit">Change Password</button>
+                        </form>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -576,7 +598,7 @@
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.31</span>
+        <span class="app-version">v2.32</span>
     </footer>
 </body>
 </html>
