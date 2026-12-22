@@ -62,8 +62,14 @@ async function fetchBGG(url) {
   return xml;
 }
 
+// BGG labels expansions as ordinary games unless they're filtered like this
+const EXPANSION_FILTERS = new Map([
+  ["exclude", "&excludesubtype=boardgameexpansion"],
+  ["only", "&subtype=boardgameexpansion"]
+]);
+
 /**
- * GET /getBGGCollection?username=XXXX
+ * GET /getBGGCollection?username=XXXX[&expansions=exclude|only]
  * Server-side queue detection (NO frontend changes)
  */
 export const getBGGCollection = onLoggedInRequest(async (req, res) => {
@@ -80,7 +86,8 @@ export const getBGGCollection = onLoggedInRequest(async (req, res) => {
   try {
     const url =
       `https://boardgamegeek.com/xmlapi2/collection` +
-      `?username=${encodeURIComponent(username)}&own=1`;
+      `?username=${encodeURIComponent(username)}&own=1` +
+      (EXPANSION_FILTERS.get(req.query.expansions) ?? "");
 
     console.log("Fetching BGG URL:", url);
 

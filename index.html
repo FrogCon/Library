@@ -81,7 +81,7 @@
                 }
             }
 
-            .hide-games {
+            .checkbox-label {
                 display: flex;
                 align-items: center;
                 gap: 10px;
@@ -90,11 +90,16 @@
                 cursor: pointer;
             }
 
-            .hide-games input {
+            .checkbox-label input {
                 flex-shrink: 0;
                 width: 20px;
                 height: 20px;
                 margin: 0;
+            }
+
+            .import-option {
+                justify-content: center;
+                font-size: 18px;
             }
 
             .hidden-notice {
@@ -573,7 +578,7 @@
                     <input type="text" id="accountName" maxlength="40" autocomplete="off" required>
                     <button id="submitChangeNameButton" type="submit">Save Name</button>
                 </form>
-                <label class="hide-games">
+                <label class="checkbox-label">
                     <input type="checkbox" id="hideGames">
                     Hide my games from everyone (for example, if you can't come this year)
                 </label>
@@ -626,6 +631,10 @@
             <div class="container">
                 <h1>Import Your BGG Collection</h1>
                 <input type="text" id="bggUsername" placeholder="Enter BGG Username">
+                <label class="checkbox-label import-option">
+                    <input type="checkbox" id="includeExpansions">
+                    Include expansions
+                </label>
                 <button id="getCollectionButton" class="button">Get Collection</button>
                 <div id="statusMessage"></div>
 
@@ -674,7 +683,7 @@
         <a href="https://boardgamegeek.com" target="_blank" rel="noopener noreferrer">
             <img src="./BGG.png" alt="Powered by BoardGameGeek" />
         </a>
-        <span class="app-version">v2.36</span>
+        <span class="app-version">v2.37</span>
     </footer>
 </body>
 </html>
