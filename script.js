@@ -17,7 +17,7 @@ const MAX_COLLECTION_ATTEMPTS = 3;
 
 // Import Firebase modules
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
-import { getFirestore, collection, doc, query, where, updateDoc, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+import { getFirestore, collection, doc, query, where, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Get references to Firebase services
 const auth = getAuth(); // Uses the app initialized in index.html
@@ -476,6 +476,8 @@ async function fetchAllGames() {
         gData.libraryName = libraryName;
         gData.docName = gameDoc.id;
         const objectId = gData.objectId;
+        const status = Array.isArray(gData.status) ? gData.status : [];
+        const copy = { ownerUID: userUID, docName: gameDoc.id };
   
         if (gameMap.has(objectId)) {
             const existing = gameMap.get(objectId);
@@ -483,7 +485,12 @@ async function fetchAllGames() {
               existing.sharedOwners = [{ ownerUID: existing.ownerUID, libraryName: existing.libraryName }];
             }
             existing.sharedOwners.push({ ownerUID: gData.ownerUID, libraryName: gData.libraryName });
+            // Picks may be stored on any owner's copy, so combine them
+            existing.status = [...new Set([...existing.status, ...status])];
+            existing.copies.push(copy);
           } else {
+            gData.status = status;
+            gData.copies = [copy]; // every owner's document for this game
             gameMap.set(objectId, gData);
           }
           
@@ -548,7 +555,7 @@ function displaySearchResults(data, button) {
         thumbnailImg.className = 'thumbnail-img'; // CSS class for styling
 
         var nameDiv = document.createElement('div');
-        nameDiv.innerHTML = name;
+        nameDiv.textContent = name;
         nameDiv.className = 'game-name'; // CSS class for styling
 
         resultDiv.appendChild(thumbnailImg);
@@ -660,7 +667,7 @@ async function displayGamesTab() {
                 thumbnailImg.className = 'thumbnail-img';
 
                 var nameDiv = document.createElement('div');
-                nameDiv.innerHTML = game.name;
+                nameDiv.textContent = game.name;
                 nameDiv.className = 'game-name';
 
                 if (game.newGame === "Y") {
@@ -767,7 +774,7 @@ async function displayGamesTab() {
                 
                 // Click handler for the overlay
                 addActionOverlay.onclick = function(event) {
-                    createGameClickHandler(game, resultDiv, userCountIndicator)();
+                    createGameClickHandler(game, resultDiv, userCountIndicator)().then(updateThumbColor);
                     hideOverlays(websiteOverlay, addActionOverlay);
                     updateThumbColor();
                     // Re-enable showing overlays on click
@@ -813,7 +820,7 @@ async function displayGamesTab() {
                 ownerDiv.style.display = 'none';
 
                 var ownerHeader = document.createElement('h2');
-                ownerHeader.innerHTML = currentOwner;
+                ownerHeader.textContent = currentOwner;
                 ownerHeader.className = 'owner-header';
                 ownerHeader.onclick = createOwnerHeaderClickHandler(ownerHeader, ownerDiv);
 
@@ -845,7 +852,7 @@ async function displayGamesTab() {
             thumbnailImg.className = 'thumbnail-img';
 
             var nameDiv = document.createElement('div');
-            nameDiv.innerHTML = game.name;
+            nameDiv.textContent = game.name;
             nameDiv.className = 'game-name';
 
             if (game.newGame === "Y") {
@@ -966,7 +973,7 @@ async function displayGamesTab() {
             
             // Click handler for the overlay
             addActionOverlay.onclick = function(event) {
-                createGameClickHandler(game, resultDiv, userCountIndicator)();
+                createGameClickHandler(game, resultDiv, userCountIndicator)().then(updateThumbColor);
                 hideOverlays(websiteOverlay, addActionOverlay);
                 updateThumbColor();
                 // Re-enable showing overlays on click
@@ -1066,7 +1073,7 @@ async function olddisplayGamesTab() {
 
                 // Create a header for the owner's games
                 var ownerHeader = document.createElement('h2');
-                ownerHeader.innerHTML = currentOwner;
+                ownerHeader.textContent = currentOwner;
                 ownerHeader.className = 'owner-header';
                 ownerHeader.onclick = createOwnerHeaderClickHandler(ownerHeader, ownerDiv);
 
@@ -1103,7 +1110,7 @@ async function olddisplayGamesTab() {
             thumbnailImg.className = 'thumbnail-img';
 
             var nameDiv = document.createElement('div');
-            nameDiv.innerHTML = game.name;
+            nameDiv.textContent = game.name;
             nameDiv.className = 'game-name';
 
             if (game.newGame === "Y") {
@@ -1436,57 +1443,50 @@ function createGameClickHandler(game, resultDiv, userCountIndicator) {
 
         const userUID = auth.currentUser.uid;
 
-        // 1) Ensure game.status is an array (fallback to empty if missing or invalid)
-        let statusArray = Array.isArray(game.status) ? [...game.status] : [];
+        const previousStatus = Array.isArray(game.status) ? game.status : [];
+        const action = previousStatus.includes(userUID) ? "remove" : "add";
 
-        // 2) Determine whether we are adding or removing the current user
-        let action;
-        if (statusArray.includes(userUID)) {
-            // Remove user from status
-            statusArray = statusArray.filter(uid => uid !== userUID);
-            action = "remove";
-        } else {
-            // Add user to status
-            statusArray.push(userUID);
-            action = "add";
-        }
+        // Show the change immediately, before the save finishes
+        game.status = action === "add"
+            ? [...previousStatus, userUID]
+            : previousStatus.filter(uid => uid !== userUID);
+        showGameStatus(game, resultDiv, userCountIndicator, userUID);
 
-        // 3) Update the game object in memory for immediate UI feedback
-        //    (So subsequent clicks see the updated array.)
-        game.status = statusArray;
-
-        // Update the user count indicator **immediately**
-        updateInfoIndicator(game, userCountIndicator);
-
-        // 4) Update the background color
-        if (statusArray.includes(userUID)) {
-            resultDiv.style.backgroundColor = "darkgreen"; // Currently selected by this user
-        } else if (statusArray.length > 0) {
-            resultDiv.style.backgroundColor = "lightgreen"; // Selected by someone else
-        } else {
-            resultDiv.style.backgroundColor = ""; // Not selected by anyone
-        }
-
-        // 5) Firestore update
         try {
-            await updateGame(game, action); 
-            // e.g., updateGame calls arrayUnion() or arrayRemove() for doc(db, "games", game.objectId)
+            await updateGame(game, action);
         } catch (err) {
             console.error("Error updating game status in Firestore:", err);
-            alert("Could not update status in Firestore. Please try again later.");
+            // Nothing was saved, so put the tile back how it was
+            game.status = previousStatus;
+            showGameStatus(game, resultDiv, userCountIndicator, userUID);
+            alert("Your selection was not saved. Please refresh the page and try again.");
+            return;
+        } finally {
+            game.animating = false;
         }
 
-        // 6) Spin-grow animation, then release the animation flag
         resultDiv.style.animation = "spin-grow 1s linear forwards";
         resultDiv.addEventListener(
             "animationend",
-            function() {
-                resultDiv.style.animation = "";
-                game.animating = false;
-            },
+            () => { resultDiv.style.animation = ""; },
             { once: true }
         );
     };
+}
+
+// Make a game tile match game.status
+function showGameStatus(game, resultDiv, userCountIndicator, userUID) {
+    // Read by the "Only show selected games" filter and the thumb icon
+    resultDiv.dataset.status = game.status;
+    updateInfoIndicator(game, userCountIndicator);
+
+    if (game.status.includes(userUID)) {
+        resultDiv.style.backgroundColor = "darkgreen"; // Selected by this user
+    } else if (game.status.length > 0) {
+        resultDiv.style.backgroundColor = "lightgreen"; // Selected by someone else
+    } else {
+        resultDiv.style.backgroundColor = ""; // Not selected by anyone
+    }
 }
 
 function createOwnerHeaderClickHandler(ownerHeader, ownerDiv) {
@@ -1510,21 +1510,17 @@ function sanitizeDocName(nameString) {
 
 async function updateGame(game, action) {
     const userUID = auth.currentUser.uid;
-    const docName = sanitizeDocName(game.name) + "_" + game.objectId;
-    const docRef = doc(db, game.ownerUID, docName);
+    const status = action === "add" ? arrayUnion(userUID) : arrayRemove(userUID);
 
-    if (action === "add") {
-        await updateDoc(docRef, {
-        status: arrayUnion(userUID)
-        });
-    } else {
-        await updateDoc(docRef, {
-        status: arrayRemove(userUID)
-        });
-    }
+    // Update every owner's copy together: either all of them save or none do
+    const batch = writeBatch(db);
+    game.copies.forEach(copy => {
+        batch.update(doc(db, copy.ownerUID, copy.docName), { status });
+    });
+    await batch.commit();
     console.log(`Game status updated in Firestore for ${game.name}: ${action}`);
 }
-  
+
 // Simplified: no "first-time" check in here
 async function addGame(game) {
     const userUID = auth.currentUser.uid;
