@@ -283,11 +283,13 @@ document.getElementById("signUpForm").addEventListener("submit", (event) => {
 
 // === Account Settings ===
 const accountModal = document.getElementById("accountModal");
+const changeNameForm = document.getElementById("changeNameForm");
 const changeEmailForm = document.getElementById("changeEmailForm");
 const changePasswordForm = document.getElementById("changePasswordForm");
 
 function closeAccountModal() {
     accountModal.style.display = "none";
+    changeNameForm.reset();
     changeEmailForm.reset();
     changePasswordForm.reset();
 }
@@ -295,10 +297,39 @@ function closeAccountModal() {
 document.getElementById("accountLink").addEventListener("click", (event) => {
     event.preventDefault();
     accountModal.style.display = "block";
+    showCurrentName();
 });
 document.getElementById("closeAccountModal").addEventListener("click", closeAccountModal);
 window.addEventListener("click", (event) => {
     if (event.target === accountModal) closeAccountModal();
+});
+
+async function showCurrentName() {
+    const nameInput = document.getElementById("accountName");
+    try {
+        const userDoc = await getDoc(doc(db, "users", auth.currentUser.uid));
+        // Don't replace anything typed while this was loading
+        if (!nameInput.value) nameInput.value = userDoc.data()?.libraryName || "";
+    } catch (error) {
+        console.error("Error loading name:", error);
+    }
+}
+
+changeNameForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const libraryName = document.getElementById("accountName").value.trim();
+
+    if (!libraryName) {
+        alert("Please enter a name for others to see.");
+        return;
+    }
+
+    submitAccountForm(changeNameForm, async () => {
+        await setDoc(doc(db, "users", auth.currentUser.uid), { libraryName }, { merge: true });
+        markGamesChanged();
+        if (activeTab === "Games") displayGamesTab();
+        alert("Your name has been changed.");
+    });
 });
 
 // Check the current password, so nobody can take over an account that was left logged in
