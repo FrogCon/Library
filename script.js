@@ -11,7 +11,6 @@ const signUpButton = document.getElementById("signUpButton");
 const loginButton = document.getElementById("loginButton");
 const userStatus = document.getElementById("userStatus");
 let activeTab = "Home";
-let collectionAttempts = 0;
 const MAX_COLLECTION_ATTEMPTS = 3;
 
 // Import Firebase modules
@@ -115,7 +114,15 @@ onAuthStateChanged(auth, (user) => {
 
     // Call the appropriate function for the active tab
     if (activeTab === "Games") {
-        displayGamesTab();
+        if (user) {
+            displayGamesTab();
+        } else {
+            document.getElementById("Games").innerHTML =
+                "<h1>Make Your Selections</h1><p>Log in to see the games.</p>";
+        }
+    }
+    if (!user) {
+        document.getElementById("libraryResults").innerHTML = "";
     }
 });
 
@@ -321,87 +328,89 @@ const BGG_SEARCH_URL =
 const BGG_DETAILS_URL =
   "https://getbgggamedetails-qj3gq57tma-uc.a.run.app";
 
-function getCollection() {
+async function getCollection() {
     if (!isLoggedIn()) return;
-  
-    const username = document.getElementById('bggUsername').value;
+
+    const username = document.getElementById('bggUsername').value.trim();
     const statusDiv = document.getElementById('statusMessage');
-  
+    const button = document.getElementById('getCollectionButton');
+
     if (!username) {
-      alert('Please Enter A Username.');
-      statusDiv.innerHTML = '';
-      return;
+        alert('Please Enter A Username.');
+        statusDiv.textContent = '';
+        return;
     }
-  
-    if (collectionAttempts === 0) {
-      statusDiv.innerHTML = 'Fetching Library...';
-    }
-  
-    collectionAttempts++;
-  
-    fetch(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`)
-      .then(response => response.text())
-      .then(str => {
-        const data = new DOMParser().parseFromString(str, "text/xml");
-        prepareData(data);
-      })
-      .catch(error => {
+
+    button.disabled = true; // One import at a time
+    statusDiv.textContent = 'Fetching Library...';
+
+    try {
+        const data = await fetchCollection(username, statusDiv);
+        if (data && auth.currentUser) {
+            prepareData(data);
+        }
+    } catch (error) {
         console.error(error);
-        statusDiv.innerHTML =
-          "Sorry, something went wrong. Please check your username or try again later.";
-      });
-}  
+        statusDiv.textContent = "Sorry, something went wrong. Please try again later.";
+    } finally {
+        button.disabled = false;
+    }
+}
+
+// Returns the collection XML, or null after telling the user why there is none.
+// BGG prepares collections in the background, so it may need a few tries.
+async function fetchCollection(username, statusDiv) {
+    for (let attempt = 1; attempt <= MAX_COLLECTION_ATTEMPTS; attempt++) {
+        const response = await fetch(`${BGG_COLLECTION_URL}?username=${encodeURIComponent(username)}`);
+        if (!response.ok) throw new Error(`Collection request failed: ${response.status}`);
+        const data = new DOMParser().parseFromString(await response.text(), "text/xml");
+
+        if (data.getElementsByTagName('errors').length > 0) {
+            statusDiv.textContent = "BGG couldn't find that collection. Please check your username.";
+            return null;
+        }
+        if (data.getElementsByTagName('item').length > 0) return data;
+        if (data.getElementsByTagName('items').length > 0) {
+            statusDiv.textContent = "No games are marked as owned in that BGG collection.";
+            return null;
+        }
+
+        if (attempt < MAX_COLLECTION_ATTEMPTS) {
+            statusDiv.textContent =
+                `Library not ready yet. Retrying (${attempt}/${MAX_COLLECTION_ATTEMPTS})...`;
+            await new Promise(resolve => setTimeout(resolve, 10000));
+        }
+    }
+
+    statusDiv.textContent = "BGG is still preparing your library. Please try again in a few minutes.";
+    return null;
+}
 
 function prepareData(data) {
     const statusDiv = document.getElementById('statusMessage');
-
-    const items = data.getElementsByTagName('item');
-
-    // GUARD: No games yet (queued or empty collection)
-    if (!items || items.length === 0) {
-        if (collectionAttempts < MAX_COLLECTION_ATTEMPTS) {
-          statusDiv.innerHTML =
-            `Library not ready yet. Retrying (${collectionAttempts}/${MAX_COLLECTION_ATTEMPTS})...`;
-          setTimeout(getCollection, 10000);
-        } else {
-          statusDiv.innerHTML =
-            "Sorry, something went wrong. Please check your username or try again later.";
-          collectionAttempts = 0; // reset for next attempt
-        }
-        return;
-    }
-    
-    // SUCCESS — reset attempts
-    collectionAttempts = 0;
-
     statusDiv.innerHTML = 'Sorting Library...';
-  
+
     // 1) Build extractedData from BGG XML
     const extractedData = [];
-  
-    for (let i = 0; i < items.length; i++) {
-      const name = items[i].getElementsByTagName('name')[0].textContent;
-      const objectId = items[i].getAttribute('objectid');
-      const objectIdNum = Number(objectId);
-  
-      let thumbnail = './no-image.png';
-      const thumbnailElements = items[i].getElementsByTagName('thumbnail');
-      if (thumbnailElements.length > 0) {
-        thumbnail = thumbnailElements[0].textContent;
-      }
-  
-      const status = [];
-      const newGame = 'Y';
-  
+    const seenIds = new Set(); // BGG lists a game once per copy owned
+
+    for (const item of data.getElementsByTagName('item')) {
+      // Editions are nested <item> elements without an objectid; skip them
+      const objectId = Number(item.getAttribute('objectid'));
+      if (!objectId || seenIds.has(objectId)) continue;
+      seenIds.add(objectId);
+
+      const thumbnailElement = item.getElementsByTagName('thumbnail')[0];
+
       extractedData.push({
-        name,
-        objectId: objectIdNum,
-        thumbnail,
-        status,
-        newGame
+        name: item.getElementsByTagName('name')[0].textContent,
+        objectId,
+        thumbnail: thumbnailElement ? thumbnailElement.textContent : './no-image.png',
+        status: [],
+        newGame: 'Y'
       });
     }
-  
+
     // Show the first 10 game names for confirmation
     const firstSet = extractedData.slice(0, 10).map(g => g.name).join('\n');
     const confirmation = confirm(
@@ -426,11 +435,11 @@ function prepareData(data) {
             !newObjectIds.includes(g.objectId)
         );
 
-        gamesToRemove.forEach(game => {
+        for (const game of gamesToRemove) {
             if (confirm(`Remove "${game.name}" from your ownership?`)) {
-            removeGame(game);
+                await removeGame(game);
             }
-        });
+        }
 
         // 4) Add new games from extractedData that user doesn't already own
         const existingObjectIds = existingGames.map(g => g.objectId);
@@ -457,8 +466,8 @@ function prepareData(data) {
         }
     })
     .catch(error => {
-        console.error('Error fetching user-owned games:', error);
-        alert('An error occurred while fetching your games. Please try again.');
+        console.error('Error importing games:', error);
+        alert('An error occurred while importing your games. Please try again.');
         statusDiv.innerHTML = '';
     });
 }
@@ -489,18 +498,17 @@ async function fetchAllGames() {
     const usersSnap = await getDocs(collection(db, "users"));
     let gameMap = new Map(); // key: objectId, value: game data plus owner info
   
-    // For each user, load their personal top-level collection
-    for (const userDoc of usersSnap.docs) {
-      const userData = userDoc.data();
+    // Load every active user's top-level collection at the same time
+    const activeUsers = usersSnap.docs.filter(userDoc => userDoc.data().isActive !== false);
+    const gameSnaps = await Promise.all(
+      activeUsers.map(userDoc => getDocs(collection(db, userDoc.id)))
+    );
 
-      // Skip inactive users
-      if (userData.isActive === false) continue;
-
+    activeUsers.forEach((userDoc, index) => {
       const userUID = userDoc.id;
       const libraryName = userDoc.data().libraryName || "(No Library Name)";
-      const userGamesSnap = await getDocs(collection(db, userUID));
-  
-      userGamesSnap.forEach(gameDoc => {
+
+      gameSnaps[index].forEach(gameDoc => {
         const gData = gameDoc.data();
         // Save additional info for grouping later
         gData.ownerUID = userUID;
@@ -526,7 +534,7 @@ async function fetchAllGames() {
           }
           
       });
-    }
+    });
     // Return as an array
     return Array.from(gameMap.values());
 }  
@@ -580,42 +588,49 @@ async function syncMyCopies(allGames, userUID) {
     await Promise.all(updates);
 }
 
-function fetchGameDetails(gameId) {
-    fetch(`${BGG_DETAILS_URL}?id=${gameId}`)
-        .then(response => response.text())
-        .then(str => (new window.DOMParser()).parseFromString(str, "text/xml"))
-        .then(data => {
-            var items = data.getElementsByTagName('item');
-            if (items.length > 0) {
-                var objectId = items[0].getAttribute('id');
-                var thumbnails = items[0].getElementsByTagName('thumbnail');
-                if (thumbnails.length > 0) {
-                    var thumbnailUrl = thumbnails[0].textContent;
-                    var thumbnailImg = document.getElementById('thumbnail-' + objectId);
-                    if (thumbnailImg) {
-                        thumbnailImg.src = thumbnailUrl;
-                        thumbnailImg.style.display = 'block'; // Make it visible
-                    }
-                }
-            }
-        })
-        .catch(error => console.error('Error fetching game details:', error));
+// Returns the game's thumbnail URL, or a placeholder if there isn't one
+async function fetchThumbnail(gameId) {
+    try {
+        const response = await fetch(`${BGG_DETAILS_URL}?id=${gameId}`);
+        const data = new DOMParser().parseFromString(await response.text(), "text/xml");
+        const thumbnail = data.getElementsByTagName('thumbnail')[0];
+        if (thumbnail) return thumbnail.textContent;
+    } catch (error) {
+        console.error('Error fetching game details:', error);
+    }
+    return './no-image.png';
 }
 
-function searchGames(button) {
+async function searchGames(button) {
     if (!isLoggedIn()) return;
 
-    var query = document.getElementById('bggSearchQuery').value;
-    fetch(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`)
-        .then(response => response.text())
-        .then(str => (new window.DOMParser()).parseFromString(str, "text/xml"))
-        .then(data => displaySearchResults(data, button));
+    const query = document.getElementById('bggSearchQuery').value.trim();
+    if (!query) {
+        alert('Please enter a game to search for.');
+        return;
+    }
+
+    try {
+        const response = await fetch(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`);
+        if (!response.ok) throw new Error(`Search failed: ${response.status}`);
+        const data = new DOMParser().parseFromString(await response.text(), "text/xml");
+        if (data.getElementsByTagName('items').length === 0) throw new Error('Unexpected search response');
+        displaySearchResults(data, button);
+    } catch (error) {
+        console.error('Error searching games:', error);
+        document.getElementById('searchResults').textContent = 'Search failed. Please try again later.';
+    }
 }
 
 function displaySearchResults(data, button) {
     var items = data.getElementsByTagName('item');
     var resultsDiv = document.getElementById('searchResults');
     resultsDiv.innerHTML = ''; // Clear previous results
+
+    if (items.length === 0) {
+        resultsDiv.textContent = 'No games found.';
+        return;
+    }
 
     var rowDiv = document.createElement('div');
     rowDiv.className = 'result-row';
@@ -630,7 +645,6 @@ function displaySearchResults(data, button) {
         resultDiv.className = 'result-item'; // CSS class for styling
 
         var thumbnailImg = document.createElement('img');
-        thumbnailImg.id = 'thumbnail-' + objectId; // Unique ID for the thumbnail
         thumbnailImg.alt = 'Loading thumbnail...';
         thumbnailImg.className = 'thumbnail-img'; // CSS class for styling
 
@@ -644,13 +658,15 @@ function displaySearchResults(data, button) {
         var status = [];
 	    var newGame = 'Y';
 
+        // Fetch and display the thumbnail
+        const image = thumbnailImg;
+        const thumbnailPromise = fetchThumbnail(objectId);
+        thumbnailPromise.then(url => { image.src = url; });
+
         // Setup click event
-        resultDiv.onclick = createClickHandler(name, objectId, thumbnailImg, status, newGame, resultDiv);
+        resultDiv.onclick = createClickHandler(name, objectId, thumbnailPromise, status, newGame, resultDiv);
 
         rowDiv.appendChild(resultDiv);
-
-        // Fetch and display game details including the thumbnail
-        fetchGameDetails(objectId);
     }
 
     button.scrollIntoView({ behavior: 'smooth' });
@@ -666,6 +682,10 @@ async function displayGamesTab() {
     try {
         // Fetch all games from every user's top-level collection.
         const allGames = await fetchAllGames();
+        if (!auth.currentUser) { // Logged out while loading
+            hideLoadingOverlay();
+            return;
+        }
         const userUID = auth.currentUser ? auth.currentUser.uid : null;
         // Runs in the background; the page doesn't need to wait for it
         syncMyCopies(allGames, userUID).catch(err =>
@@ -747,7 +767,7 @@ async function displayGamesTab() {
                 
                 // Build thumbnail and name elements
                 var thumbnailImg = document.createElement('img');
-                thumbnailImg.src = game.thumbnail;
+                thumbnailImg.src = game.thumbnail || './no-image.png';
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
 
@@ -932,7 +952,7 @@ async function displayGamesTab() {
             resultDiv.dataset.status = statusArray;
 
             var thumbnailImg = document.createElement('img');
-            thumbnailImg.src = game.thumbnail;
+            thumbnailImg.src = game.thumbnail || './no-image.png';
             thumbnailImg.alt = game.name;
             thumbnailImg.className = 'thumbnail-img';
 
@@ -951,23 +971,6 @@ async function displayGamesTab() {
                     width: 40px; 
                     height: 40px;
                 `;
-                resultDiv.appendChild(newGameIndicator);
-            }
-
-            if (game.newGame === "Y") {
-                // Create a "New Game" indicator
-                const newGameIndicator = document.createElement('img');
-                newGameIndicator.src = './new.png'; // Path to the "new game" icon
-                newGameIndicator.alt = 'New Game';
-                newGameIndicator.style = `
-                    position: absolute; 
-                    top: -10px; 
-                    left: -10px; 
-                    width: 40px; 
-                    height: 40px; 
-                `;
-            
-                // Append the "New Game" indicator to the resultDiv
                 resultDiv.appendChild(newGameIndicator);
             }
 
@@ -1453,7 +1456,7 @@ function toggleOwnerGames(ownerDiv) {
     }
 }
 
-function createClickHandler(name, objectId, thumbnailImg, status, newGame, resultDiv) {
+function createClickHandler(name, objectId, thumbnailPromise, status, newGame, resultDiv) {
     if (!isLoggedIn()) return;
 
     return async function() {
@@ -1462,7 +1465,7 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
         const singleGame = {
             name,
             objectId: Number(objectId),
-            thumbnail: thumbnailImg.src,
+            thumbnail: await thumbnailPromise, // May still be loading
             status,
             newGame
         };
@@ -1499,10 +1502,19 @@ function createClickHandler(name, objectId, thumbnailImg, status, newGame, resul
 function createRemoveClickHandler(game, resultDiv) {
     if (!isLoggedIn()) return;
     
-    return function() {
-        removeGame(game);
+    return async function() {
+        if (!confirm(`Remove "${game.name}" from your library?`)) return;
+
+        try {
+            await removeGame(game);
+        } catch (error) {
+            console.error("Error removing game:", error);
+            alert(`"${game.name}" was not removed. Please try again.`);
+            return;
+        }
 
         // Apply CSS animation
+        resultDiv.onclick = null;
         resultDiv.style.backgroundColor = 'red';
         resultDiv.style.animation = 'spin-shrink-fade 1s ease-out forwards';
 
@@ -1617,15 +1629,8 @@ async function addGame(game) {
 
 async function removeGame(game) {
   const userUID = auth.currentUser.uid;
-  const docName = sanitizeDocName(game.name) + "_" + game.objectId;
-  const docRef = doc(db, userUID, docName);
-
-  try {
-    await deleteDoc(docRef);
-    console.log(`Deleted doc '${docName}' from collection '${userUID}'`);
-  } catch (error) {
-    console.error(`Error deleting doc ${docName} in collection ${userUID}:`, error);
-  }
+  await deleteDoc(doc(db, userUID, game.docName));
+  console.log(`Deleted doc '${game.docName}' from collection '${userUID}'`);
 }
 
 function showLoadingOverlay() {
@@ -1653,11 +1658,12 @@ window.addEventListener("click", (event) => {
   }
 });
 
-async function showGameInfoModal(game) {
-    const modal = document.getElementById("userListModal");
-    const list = document.getElementById("userList");
+let gameInfoRequest = 0;
 
-    list.innerHTML = "";
+async function showGameInfoModal(game) {
+    const request = ++gameInfoRequest;
+    const modal = document.getElementById("userListModal");
+    const list = document.createDocumentFragment();
 
     // Selected By
     const selectedUIDs = Array.isArray(game.status) ? game.status : [];
@@ -1705,5 +1711,7 @@ async function showGameInfoModal(game) {
         });
     }
 
+    if (request !== gameInfoRequest) return; // A newer tap replaced this one
+    document.getElementById("userList").replaceChildren(list);
     modal.style.display = "block";
 }
