@@ -741,29 +741,67 @@ function displaySearchResults(data, button) {
     button.scrollIntoView({ behavior: 'smooth' });
 }
 
-// Show only the games that match the filter, and open the sections that have some.
-// Returns how many games are shown.
-function applyGameFilter(gamesDiv, filter, userUID) {
-    let total = 0;
+// Connect the "Show" menu to the game tiles on the page
+function setUpGameFilter(gamesDiv, userUID) {
+    const filterSelect = gamesDiv.querySelector('#gameFilter');
+    const filterMessage = gamesDiv.querySelector('#gameFilterMessage');
+    const wantedRow = gamesDiv.querySelector('#mostWanted');
 
-    gamesDiv.querySelectorAll('.owner-games').forEach(section => {
-        let shown = 0;
-        section.querySelectorAll('.result-item').forEach(item => {
-            const pickedBy = (item.dataset.status || '').split(',').filter(Boolean);
-            const matches = filter === 'all'
-                || (filter === 'mine' ? pickedBy.includes(userUID) : pickedBy.length > 0);
-            item.style.display = matches ? '' : 'none';
-            if (matches) shown++;
-        });
-
-        const header = section.previousElementSibling;
-        header.style.display = shown > 0 ? '' : 'none';
-        // "All games" goes back to closed sections, like when the tab opens
-        section.style.display = filter !== 'all' && shown > 0 ? 'block' : 'none';
-        total += shown;
+    // Remember where each tile belongs, because "Most wanted" moves them
+    const sections = [...gamesDiv.querySelectorAll('.owner-games')].map(section => {
+        const row = section.querySelector('.result-row');
+        return { section, row, header: section.previousElementSibling, items: [...row.children] };
     });
 
-    return total;
+    filterSelect.addEventListener('change', () => {
+        const filter = filterSelect.value;
+        let total = 0;
+
+        sections.forEach(({ section, row, header, items }) => {
+            row.append(...items); // Bring back any tiles that were moved
+            let shown = 0;
+            items.forEach(item => {
+                item.querySelector('.wanted-info')?.remove();
+                const pickedBy = item.game.status;
+                const matches = filter === 'all'
+                    || (filter === 'mine' ? pickedBy.includes(userUID) : pickedBy.length > 0);
+                item.style.display = matches ? '' : 'none';
+                if (matches) shown++;
+            });
+            total += shown;
+
+            const showSection = shown > 0 && filter !== 'wanted';
+            header.style.display = showSection ? '' : 'none';
+            // "All games" goes back to closed sections, like when the tab opens
+            section.style.display = showSection && filter !== 'all' ? 'block' : 'none';
+        });
+
+        if (filter === 'wanted') {
+            const wanted = sections.flatMap(({ items }) => items)
+                .filter(item => item.game.status.length > 0)
+                .sort((a, b) => b.game.status.length - a.game.status.length
+                    || a.game.name.localeCompare(b.game.name));
+            wanted.forEach(item => {
+                const info = document.createElement('div');
+                info.className = 'wanted-info';
+                item.appendChild(info);
+                updateWantedInfo(item);
+            });
+            wantedRow.append(...wanted);
+        }
+
+        filterMessage.textContent = total > 0 ? '' : 'No games to show.';
+    });
+}
+
+// Pick count and owners, shown on tiles in the "Most wanted" list
+function updateWantedInfo(item) {
+    const info = item.querySelector('.wanted-info');
+    if (!info) return;
+
+    const { status, sharedOwners, libraryName } = item.game;
+    const owners = sharedOwners ? sharedOwners.map(owner => owner.libraryName) : [libraryName];
+    info.textContent = `${status.length} ${status.length === 1 ? 'pick' : 'picks'}\nFrom: ${owners.join(', ')}`;
 }
 
 async function displayGamesTab() {
@@ -798,9 +836,14 @@ async function displayGamesTab() {
         filterSelect.add(new Option('All games', 'all'));
         filterSelect.add(new Option('My picks', 'mine'));
         filterSelect.add(new Option("Everyone's picks", 'anyone'));
+        filterSelect.add(new Option('Most wanted', 'wanted'));
         const filterMessage = document.createElement('p');
+        filterMessage.id = 'gameFilterMessage';
         filterDiv.append(filterLabel, filterSelect, filterMessage);
-        gamesDiv.appendChild(filterDiv);
+        const wantedRow = document.createElement('div');
+        wantedRow.id = 'mostWanted';
+        wantedRow.className = 'result-row';
+        gamesDiv.append(filterDiv, wantedRow);
 
         // Separate shared games from individual ones.
         let sharedGames = allGames.filter(game => game.sharedOwners && game.sharedOwners.length > 1);
@@ -846,6 +889,7 @@ async function displayGamesTab() {
                 // Create the game element (similar to below)
                 var resultDiv = document.createElement('div');
                 resultDiv.className = 'result-item';
+                resultDiv.game = game; // Used by the filter menu
                 
                 // (Set the background color based on status as before)
                 let statusArray = Array.isArray(game.status) ? game.status : [];
@@ -1037,6 +1081,7 @@ async function displayGamesTab() {
 
             var resultDiv = document.createElement('div');
             resultDiv.className = 'result-item';
+            resultDiv.game = game; // Used by the filter menu
 
             let statusArray = Array.isArray(game.status) ? game.status : [];
             if (userUID && statusArray.includes(userUID)) {
@@ -1181,10 +1226,7 @@ async function displayGamesTab() {
 
         hideLoadingOverlay();
 
-        filterSelect.addEventListener('change', () => {
-            const shown = applyGameFilter(gamesDiv, filterSelect.value, userUID);
-            filterMessage.textContent = shown > 0 ? '' : 'No games to show.';
-        });
+        setUpGameFilter(gamesDiv, userUID);
     } catch (error) {
         console.error("Error fetching all games from Firestore:", error);
         alert("Failed to load games. Please try again later.");
@@ -1414,9 +1456,10 @@ function createGameClickHandler(game, resultDiv, userCountIndicator) {
 
 // Make a game tile match game.status
 function showGameStatus(game, resultDiv, userCountIndicator, userUID) {
-    // Read by applyGameFilter and the thumb icon
+    // Read by the thumb icon
     resultDiv.dataset.status = game.status;
     updateInfoIndicator(game, userCountIndicator);
+    updateWantedInfo(resultDiv);
 
     if (game.status.includes(userUID)) {
         resultDiv.style.backgroundColor = "darkgreen"; // Selected by this user
