@@ -1019,13 +1019,23 @@ function displaySearchResults(data, button) {
     button.scrollIntoView({ behavior: 'smooth' });
 }
 
-// Connect the "Show" menu to the games on the page
+// Simplify text for searching: no capitals, accents or punctuation
+function toSearchText(text) {
+    return text.normalize('NFD')
+        .replace(/[\p{M}'’]/gu, '')
+        .replace(/[^\p{L}\p{N}]/gu, ' ')
+        .toLowerCase();
+}
+
+// Connect the search box and the "Show" menu to the games on the page
 function setUpGameFilter(gamesDiv, allGames, userUID) {
     const filterSelect = gamesDiv.querySelector('#gameFilter');
+    const searchInput = gamesDiv.querySelector('#gameSearch');
     const filterMessage = gamesDiv.querySelector('#gameFilterMessage');
-    const pickedRow = gamesDiv.querySelector('#pickedGames');
+    const listRow = gamesDiv.querySelector('#gameList');
     const byName = (a, b) => a.name.localeCompare(b.name);
     const filters = {
+        all: { matches: () => true, order: byName },
         mine: { matches: game => game.status.includes(userUID), order: byName },
         anyone: { matches: game => game.status.length > 0, order: byName },
         wanted: {
@@ -1034,29 +1044,47 @@ function setUpGameFilter(gamesDiv, allGames, userUID) {
         }
     };
 
-    filterSelect.addEventListener('change', () => {
+    const update = () => {
         // Remove the previous list
         allGames.forEach(game => {
-            game.tiles = game.tiles.filter(tile => tile.parentElement !== pickedRow);
+            game.tiles = game.tiles.filter(tile => tile.parentElement !== listRow);
         });
-        pickedRow.replaceChildren();
+        listRow.replaceChildren();
 
-        // "All games" shows the owners' sections, closed like when the tab opens.
-        // The others show one list, with each game in it once.
-        const filter = filters[filterSelect.value];
+        // "All games" without a search shows the owners' sections, closed like when
+        // the tab opens. Anything else shows one list, with each game in it once.
+        const words = toSearchText(searchInput.value).split(/\s+/).filter(Boolean);
+        const showSections = filterSelect.value === 'all' && words.length === 0;
         gamesDiv.querySelectorAll('.owner-header').forEach(header => {
-            header.style.display = filter ? 'none' : '';
+            header.style.display = showSections ? '' : 'none';
         });
         gamesDiv.querySelectorAll('.owner-games').forEach(section => {
             section.style.display = 'none';
         });
 
-        const games = filter ? allGames.filter(filter.matches).sort(filter.order) : allGames;
-        if (filter) {
-            pickedRow.append(...games.map(game => createGameTile(game, userUID, true)));
+        const { matches, order } = filters[filterSelect.value];
+        const games = allGames
+            .filter(matches)
+            .filter(game => {
+                const name = toSearchText(game.name);
+                return words.every(word => name.includes(word));
+            })
+            .sort(order);
+        if (!showSections) {
+            listRow.append(...games.map(game => createGameTile(game, userUID, true)));
         }
-        filterMessage.textContent = games.length > 0 ? '' : 'No games to show.';
-    });
+
+        if (games.length > 0) {
+            filterMessage.textContent = '';
+        } else {
+            filterMessage.textContent = words.length > 0
+                ? `No games match "${searchInput.value.trim()}".`
+                : 'No games to show.';
+        }
+    };
+
+    filterSelect.addEventListener('change', update);
+    searchInput.addEventListener('input', update);
 }
 
 function createDiv(className) {
@@ -1066,7 +1094,7 @@ function createDiv(className) {
 }
 
 // Create a tile for picking a game. A game has one tile in each owner's section,
-// and one in the list of picked games, where showDetails adds its picks and owners.
+// and one in the list of search results or picks, where showDetails adds its picks and owners.
 function createGameTile(game, userUID, showDetails = false) {
     const tile = createDiv('result-item game-tile');
 
@@ -1174,9 +1202,15 @@ async function displayGamesTab() {
             gamesDiv.appendChild(notice);
         }
 
-        // Create the menu for choosing which games to show
+        // Create the search box and the menu for choosing which games to show
         const filterDiv = document.createElement('div');
         filterDiv.className = 'game-filter';
+        const searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.id = 'gameSearch';
+        searchInput.placeholder = 'Search the library';
+        searchInput.setAttribute('aria-label', 'Search the library');
+        searchInput.autocomplete = 'off';
         const filterLabel = document.createElement('label');
         filterLabel.htmlFor = 'gameFilter';
         filterLabel.textContent = 'Show: ';
@@ -1188,10 +1222,10 @@ async function displayGamesTab() {
         filterSelect.add(new Option('Most wanted', 'wanted'));
         const filterMessage = document.createElement('p');
         filterMessage.id = 'gameFilterMessage';
-        filterDiv.append(filterLabel, filterSelect, filterMessage);
-        const pickedRow = createDiv('result-row');
-        pickedRow.id = 'pickedGames';
-        gamesDiv.append(filterDiv, pickedRow);
+        filterDiv.append(searchInput, filterLabel, filterSelect, filterMessage);
+        const listRow = createDiv('result-row');
+        listRow.id = 'gameList';
+        gamesDiv.append(filterDiv, listRow);
 
         // Group the games by owner. A game with several owners goes under each of them.
         const libraries = new Map(); // owner's UID -> their name and games
