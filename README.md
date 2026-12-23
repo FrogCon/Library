@@ -101,6 +101,12 @@ Never put the token in this repo.
 
 **Opening a function's address directly says "Please log in".** That's correct. The functions only answer people logged in to the site.
 
+## Letting new people join
+
+New people need an invite code to sign up. Set or change it in the Firebase console, under Firestore → `config` → `signup` → `inviteCode`. Capitals don't matter. Changing it doesn't affect people who already joined, and deleting it stops anyone new from joining.
+
+Use something that's hard to guess, like three random words, and share it privately. Don't put it in this repo.
+
 ## Helping people log in
 
 - **Forgot their password:** they use "Forgot your password?" on the site.
@@ -124,6 +130,7 @@ Then ask them to use "Forgot your password?" with the new email. Delete the key 
 ## How the data is stored
 
 - `users/{uid}`: `libraryName` (the name others see), `gamesHidden` (set by the user in Account settings), `isActive` (set by you in the Firebase console) and `role`. A user's games only show if `isActive` isn't `false` and `gamesHidden` isn't `true`.
+- `config/signup`: `inviteCode`, which the site can't read.
 - `{uid}/{game}`: one collection per person, named after their user ID, with one document per game. `status` lists the IDs of everyone who picked it.
 
 When several people own the same game, each has their own copy. The site combines the picks from all copies and saves each new pick to all of them.

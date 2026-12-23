@@ -3,25 +3,48 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function signedIn() {
-      return request.auth != null;
+    function isMe(uid) {
+      return request.auth != null && request.auth.uid == uid;
     }
 
-    function isMe(uid) {
-      return signedIn() && request.auth.uid == uid;
+    // Members have a profile, which can only be created with the invite code.
+    // Having a login isn't enough, because anyone can make one.
+    function isMember() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // The code is the inviteCode field of config/signup, set in the Firebase
+    // console. Without it, nobody new can join. Nothing lets the site read it.
+    function hasInviteCode() {
+      let code = get(/databases/$(database)/documents/config/signup).data.inviteCode;
+      return code is string && code.size() > 0
+        && request.resource.data.inviteCode is string
+        && request.resource.data.inviteCode.lower() == code.lower();
+    }
+
+    function validName(name) {
+      return name is string && name.size() > 0 && name.size() <= 40;
     }
 
     // Profiles. People can only set their own name and whether their games are
     // hidden; isActive and role are changed in the Firebase console.
     match /users/{uid} {
-      allow read: if signedIn();
+      allow read: if isMe(uid) || isMember();
       allow create: if isMe(uid)
-        && request.resource.data.keys().hasOnly(['libraryName', 'gamesHidden', 'isActive', 'role'])
+        && request.resource.data.keys().hasOnly(['libraryName', 'gamesHidden', 'isActive', 'role', 'inviteCode'])
+        && validName(request.resource.data.libraryName)
         && request.resource.data.get('gamesHidden', false) is bool
         && request.resource.data.get('isActive', true) == true
-        && request.resource.data.get('role', 'user') == 'user';
-      allow update: if isMe(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['libraryName', 'gamesHidden'])
+        && request.resource.data.get('role', 'user') == 'user'
+        && hasInviteCode();
+      allow update: if isMe(uid) && validProfileChange();
+    }
+
+    function validProfileChange() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['libraryName', 'gamesHidden'])
+        && (!('libraryName' in changed) || validName(request.resource.data.libraryName))
         && request.resource.data.get('gamesHidden', false) is bool;
     }
 
@@ -29,21 +52,40 @@ service cloud.firestore {
       return data.get('status', []) is list ? data.get('status', []).toSet() : [].toSet();
     }
 
+    function onlyPicksChanged() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status is list;
+    }
+
     // True if the only change is adding or removing your own pick
     function onlyMyPickChanged() {
       let before = picks(resource.data);
       let after = picks(request.resource.data);
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && request.resource.data.status is list
+      return onlyPicksChanged()
         && after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
+    }
+
+    // A badly saved game could break the Games tab for everyone
+    function validGame() {
+      let game = request.resource.data;
+      return game.keys().hasOnly(['name', 'objectId', 'thumbnail', 'newGame', 'addedAt', 'status'])
+        && game.name is string && game.name.size() > 0 && game.name.size() <= 300
+        && game.objectId is int && game.objectId > 0
+        && game.thumbnail is string && game.thumbnail.size() <= 500
+        && (game.thumbnail in ['', './no-image.png']
+          || game.thumbnail.matches('https://([a-z0-9-]+[.])*(geekdo-images|geekdo-static|boardgamegeek)[.]com/.*'))
+        && game.get('newGame', 'N') in ['Y', 'N']
+        && game.get('addedAt', request.time) is timestamp
+        && game.status is list && game.status.size() <= 500;
     }
 
     // Libraries. Each person's games are in a collection named after their UID.
     match /{ownerUid}/{gameId} {
-      allow read: if signedIn();
-      allow create, delete: if isMe(ownerUid);
-      allow update: if isMe(ownerUid)
-        || (signedIn() && ownerUid != 'users' && onlyMyPickChanged());
+      allow read: if ownerUid != 'config' && isMember();
+      allow create: if isMe(ownerUid) && isMember() && validGame();
+      allow delete: if isMe(ownerUid) && isMember();
+      allow update: if isMember() && !(ownerUid in ['users', 'config'])
+        && (onlyMyPickChanged() || (isMe(ownerUid) && (onlyPicksChanged() || validGame())));
     }
   }
 }
