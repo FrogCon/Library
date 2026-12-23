@@ -29,29 +29,43 @@ const FROGCON_END_DATES = ["2026-02-01", "2027-01-31"];
 const NEW_BADGE_DAYS = 30;
 
 // Import Firebase modules
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, verifyBeforeUpdateEmail, updatePassword } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, EmailAuthProvider, reauthenticateWithCredential, verifyBeforeUpdateEmail, updatePassword, deleteUser } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
 import { getFirestore, collection, doc, query, where, updateDoc, writeBatch, arrayRemove, arrayUnion, deleteDoc, setDoc, getDoc, getDocs, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Get references to Firebase services
 const auth = getAuth(); // Uses the app initialized in index.html
 const db = getFirestore(); // Uses the same app
 
-// Settles once any sign-up in progress has saved the user's name
+// Settles once any sign-up in progress has saved the user's profile
 let pendingSignUp = Promise.resolve();
-let nameCheckedFor = null; // UID already checked since the page loaded
+let memberCheckedFor = null; // UID already checked since the page loaded
+
+// Create the profile that makes someone a member. The Firestore rules refuse
+// it unless the invite code is right.
+async function createProfile(user, libraryName, inviteCode) {
+    await setDoc(doc(db, "users", user.uid), {
+        isActive: true,
+        libraryName: libraryName.trim().slice(0, 40),
+        inviteCode: inviteCode.trim(),
+        role: "user" // optional placeholder
+    });
+}
 
 // Authentication Functions
-function signUp(email, password, libraryName) {
-    pendingSignUp = createUserWithEmailAndPassword(auth, email, password)
+function signUp(email, password, libraryName, inviteCode) {
+    // Starts a moment later, so pendingSignUp is set before the login is noticed
+    pendingSignUp = Promise.resolve()
+        .then(() => createUserWithEmailAndPassword(auth, email, password))
         .then(async (userCredential) => {
             const user = userCredential.user;
 
-            // Create Firestore user document
-            await setDoc(doc(db, "users", user.uid), {
-                isActive: true,
-                libraryName,
-                role: "user" // optional placeholder
-            });
+            try {
+                await createProfile(user, libraryName, inviteCode);
+            } catch (error) {
+                // Don't leave a login behind, so they can try again with the same email
+                await deleteUser(user);
+                throw error;
+            }
 
             console.log("User signed up");
             login(email, password);
@@ -59,32 +73,53 @@ function signUp(email, password, libraryName) {
         })
         .catch(error => {
             console.error("Error during signup:", error.message);
-            alert("Sign-up failed, try again...");
+            alert(error.code === "permission-denied"
+                ? "That invite code isn't right. Please check it and sign up again."
+                : "Sign-up failed, try again...");
         });
 }
 
-// Ask for a name if this user doesn't have one, at most once per page load.
-// Without it, their picks show as "Unknown User".
-async function ensureLibraryName() {
+// Check that the user is a member with a name, and ask for what's missing.
+// Returns false if they aren't a member. Without a name, their picks would show
+// as "Unknown User", but they're only asked for it once per page load.
+async function ensureMember() {
     await pendingSignUp;
 
     const user = auth.currentUser;
-    if (!user || nameCheckedFor === user.uid) return;
-    nameCheckedFor = user.uid;
+    if (!user) return false;
+    if (memberCheckedFor === user.uid) return true;
+
+    const askForName = () =>
+        prompt("What name should others see on your library and your picks?")?.trim().slice(0, 40);
 
     try {
         const userRef = doc(db, "users", user.uid);
         const userDoc = await getDoc(userRef);
-        if (userDoc.exists() && userDoc.data().libraryName) return;
 
-        const libraryName = prompt("What name should others see on your library and your picks?")?.trim();
-        if (libraryName) {
-            await setDoc(userRef, { libraryName }, { merge: true });
+        if (!userDoc.exists()) {
+            const inviteCode = prompt("You need an invite code to join. Please enter it, or ask the organizer for one.")?.trim();
+            const libraryName = inviteCode && askForName();
+            if (!libraryName) return false;
+            await createProfile(user, libraryName, inviteCode);
             markGamesChanged();
+        } else if (!userDoc.data().libraryName) {
+            memberCheckedFor = user.uid;
+            const libraryName = askForName();
+            if (libraryName) {
+                await setDoc(userRef, { libraryName }, { merge: true });
+                markGamesChanged();
+            }
         }
     } catch (err) {
-        console.error("Error checking library name:", err);
+        console.error("Error checking membership:", err);
+        if (err.code === "permission-denied") {
+            alert("That invite code isn't right. Please try again.");
+            return false;
+        }
     }
+
+    memberCheckedFor = user.uid;
+    return true;
 }
 
 function login(email, password) {
@@ -180,6 +215,7 @@ signUpButton.addEventListener("click", () => {
 closeSignUpModal.addEventListener("click", () => {
     signUpModal.style.display = "none";
     document.getElementById("signUpName").value = "";
+    document.getElementById("signUpCode").value = "";
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
@@ -229,6 +265,7 @@ window.addEventListener("click", (event) => {
     if (event.target === signUpModal) {
         signUpModal.style.display = "none";
         document.getElementById("signUpName").value = "";
+        document.getElementById("signUpCode").value = "";
         document.getElementById("signUpEmail").value = "";
         document.getElementById("signUpPassword").value = "";
         document.getElementById("confirmPassword").value = "";
@@ -257,12 +294,18 @@ document.getElementById("loginForm").addEventListener("submit", (event) => {
 document.getElementById("signUpForm").addEventListener("submit", (event) => {
     event.preventDefault();
     const libraryName = document.getElementById("signUpName").value.trim();
+    const inviteCode = document.getElementById("signUpCode").value.trim();
     const email = document.getElementById("signUpEmail").value;
     const password = document.getElementById("signUpPassword").value;
     const confirmPassword = document.getElementById("confirmPassword").value;
 
     if (!libraryName) {
         alert("Please enter a name for others to see.");
+        return;
+    }
+
+    if (!inviteCode) {
+        alert("Please enter your invite code. If you don't have one, ask the organizer.");
         return;
     }
 
@@ -273,10 +316,11 @@ document.getElementById("signUpForm").addEventListener("submit", (event) => {
         return;
     }
 
-    signUp(email, password, libraryName);
+    signUp(email, password, libraryName, inviteCode);
 
     // Clear the input fields after submission
     document.getElementById("signUpName").value = "";
+    document.getElementById("signUpCode").value = "";
     document.getElementById("signUpEmail").value = "";
     document.getElementById("signUpPassword").value = "";
     document.getElementById("confirmPassword").value = "";
@@ -494,7 +538,7 @@ const BGG_SEARCH_URL =
 const BGG_DETAILS_URL =
   "https://getbgggamedetails-qj3gq57tma-uc.a.run.app";
 
-// Call one of our BGG functions, which only answer logged-in users
+// Call one of our BGG functions, which only answer members who are logged in
 async function fetchFromBGG(url) {
     const token = await auth.currentUser.getIdToken();
     return fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -513,6 +557,8 @@ async function getCollection() {
         statusDiv.textContent = '';
         return;
     }
+
+    if (!await ensureMember()) return;
 
     button.disabled = true; // One import at a time
     statusDiv.textContent = 'Fetching Library...';
@@ -605,7 +651,6 @@ async function importCollection(extractedData, fetchExpansions) {
     statusDiv.innerHTML = 'Loading Library...';
   
     const existingGames = await fetchUserGames();
-    await ensureLibraryName();
 
     // 2) Find existing games that aren't in the collection
     const newObjectIds = extractedData.map(g => g.objectId);
@@ -748,7 +793,7 @@ async function fetchUserGames() {
   snapshot.forEach((docSnap) => {
     const data = docSnap.data();
     gamesArray.push({
-      name: data.name,
+      name: String(data.name ?? ''),
       docName: docSnap.id,
       objectId: Number(data.objectId),
       thumbnail: data.thumbnail,
@@ -772,8 +817,20 @@ function getNewBadgeCutoff() {
 }
 
 // Games saved before v2.27 have no addedAt date and count as not new
+// Skip entries that weren't saved by this site, because they could break the page
+function isUsableGame(gameData) {
+    return typeof gameData.name === 'string' && Number.isFinite(gameData.objectId);
+}
+
+// BGG's pictures only, so a game can't load something from another site
+function getSafeThumbnail(url) {
+    const isFromBGG = /^https:\/\/([a-z0-9-]+\.)*(geekdo-images|geekdo-static|boardgamegeek)\.com\//;
+    return isFromBGG.test(url) ? url : './no-image.png';
+}
+
 function isNewGame(gameData, cutoff) {
-    return gameData.newGame === "Y" && !!gameData.addedAt && gameData.addedAt.toDate() >= cutoff;
+    return gameData.newGame === "Y" && typeof gameData.addedAt?.toDate === 'function'
+        && gameData.addedAt.toDate() >= cutoff;
 }
 
 // Load the games again the next time the Games tab opens
@@ -807,10 +864,12 @@ async function fetchAllGames() {
 
     visible.forEach(({ userDoc, gamesSnap }) => {
       const userUID = userDoc.id;
-      const libraryName = userDoc.data().libraryName || "(No Library Name)";
+      const libraryName = String(userDoc.data().libraryName || "(No Library Name)");
 
       gamesSnap.forEach(gameDoc => {
         const gData = gameDoc.data();
+        gData.objectId = Number(gData.objectId); // Saved as text in some old entries
+        if (!isUsableGame(gData)) return;
         gData.newGame = isNewGame(gData, newBadgeCutoff) ? "Y" : "N";
         const objectId = gData.objectId;
         const status = Array.isArray(gData.status) ? gData.status : [];
@@ -843,7 +902,7 @@ async function fetchAllGames() {
     hidden.forEach(({ userDoc, gamesSnap }) => {
         gamesSnap.forEach(gameDoc => {
             const { objectId, status: savedStatus } = gameDoc.data();
-            const game = gameMap.get(objectId);
+            const game = gameMap.get(Number(objectId));
             if (!game) return;
             const status = Array.isArray(savedStatus) ? savedStatus : [];
             game.status = [...new Set([...game.status, ...status])];
@@ -931,6 +990,8 @@ async function searchGames(button) {
         alert('Please enter a game to search for.');
         return;
     }
+
+    if (!await ensureMember()) return;
 
     try {
         const response = await fetchFromBGG(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`);
@@ -1139,7 +1200,7 @@ function createGameTile(game, userUID, showDetails = false) {
 
     const thumbnailImg = document.createElement('img');
     thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
-    thumbnailImg.src = game.thumbnail || './no-image.png';
+    thumbnailImg.src = getSafeThumbnail(game.thumbnail);
     thumbnailImg.alt = game.name;
     thumbnailImg.className = 'thumbnail-img';
 
@@ -1173,7 +1234,13 @@ function createGameTile(game, userUID, showDetails = false) {
 async function displayGamesTab() {
     if (!isLoggedIn()) return;
 
-    await ensureLibraryName();
+    const isMember = await ensureMember();
+    if (!auth.currentUser) return; // A failed sign-up logs out again
+    if (!isMember) {
+        document.getElementById("Games").innerHTML =
+            "<h1>Make Your Selections</h1><p>You need an invite code to see the games. Click Games again to enter it.</p>";
+        return;
+    }
 
     const isFresh = Date.now() - gamesLoadedAt < GAMES_REFRESH_MS;
     if (isFresh && gamesLoadedFor === auth.currentUser?.uid) return;
@@ -1335,7 +1402,7 @@ async function searchLibrary(button) {
 
                 const thumbnailImg = document.createElement('img');
                 thumbnailImg.loading = 'lazy'; // Only download pictures when they're shown
-                thumbnailImg.src = game.thumbnail || './no-image.png';
+                thumbnailImg.src = getSafeThumbnail(game.thumbnail);
                 thumbnailImg.alt = game.name;
                 thumbnailImg.className = 'thumbnail-img';
 
@@ -1386,11 +1453,11 @@ function createClickHandler(name, objectId, thumbnailPromise, status, newGame, r
             newGame
         };
 
-        // 1) Fetch the user's games
-        const existingGames = await fetchUserGames();
+        // 1) Make sure the user is a member and has a name to show others
+        if (!await ensureMember()) return;
 
-        // 2) Make sure the user has a name to show others
-        await ensureLibraryName();
+        // 2) Fetch the user's games
+        const existingGames = await fetchUserGames();
 
         // 3) Check if user already owns this specific game
         const existingObjectIds = existingGames.map(g => g.objectId);
@@ -1519,7 +1586,7 @@ async function addGame(game) {
     await setDoc(docRef, {
 	    name: game.name,
 	    objectId: game.objectId,
-	    thumbnail: game.thumbnail,
+	    thumbnail: getSafeThumbnail(game.thumbnail),
 	    newGame: game.newGame || "N",
 	    addedAt: serverTimestamp(),
 	    status: game.status || [] // picks already made on other owners' copies

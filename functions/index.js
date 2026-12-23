@@ -3,6 +3,7 @@ import { setGlobalOptions } from "firebase-functions/v2";
 import { defineSecret } from "firebase-functions/params";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { getFirestore } from "firebase-admin/firestore";
 import cors from "cors";
 
 const BGG_TOKEN = defineSecret("BGG_TOKEN");
@@ -12,20 +13,33 @@ initializeApp();
 setGlobalOptions({ maxInstances: 5 }); // Limits the cost of a flood of requests
 
 /**
- * Create an endpoint that only runs for people logged in to the site.
- * The site sends their Firebase ID token in the Authorization header.
+ * Create an endpoint that only runs for members who are logged in to the site.
+ * The site sends their Firebase ID token in the Authorization header. Members
+ * have a profile in Firestore, which can only be created with the invite code.
  */
-function onLoggedInRequest(handler) {
+function onMemberRequest(handler) {
   return onRequest({ secrets: [BGG_TOKEN] }, (req, res) => {
     corsHandler(req, res, async () => {
       const token = (req.get("Authorization") || "").match(/^Bearer (.+)$/)?.[1];
 
+      let user;
       try {
         if (!token) throw new Error("no login token");
-        await getAuth().verifyIdToken(token);
+        user = await getAuth().verifyIdToken(token);
       } catch (err) {
         console.warn("Rejected request:", err.message);
         return res.status(401).send("Please log in");
+      }
+
+      try {
+        const profile = await getFirestore().doc(`users/${user.uid}`).get();
+        if (!profile.exists) {
+          console.warn("Rejected request: not a member");
+          return res.status(403).send("Please join with an invite code");
+        }
+      } catch (err) {
+        console.error("ERROR checking membership:", err);
+        return res.status(500).send("Failed to check membership");
       }
 
       return handler(req, res);
@@ -72,7 +86,7 @@ const EXPANSION_FILTERS = new Map([
  * GET /getBGGCollection?username=XXXX[&expansions=exclude|only]
  * Server-side queue detection (NO frontend changes)
  */
-export const getBGGCollection = onLoggedInRequest(async (req, res) => {
+export const getBGGCollection = onMemberRequest(async (req, res) => {
   console.log("=== getBGGCollection START ===");
 
   const username = req.query.username;
@@ -122,7 +136,7 @@ export const getBGGCollection = onLoggedInRequest(async (req, res) => {
 /**
  * GET /searchBGGGames?query=XXXX
  */
-export const searchBGGGames = onLoggedInRequest(async (req, res) => {
+export const searchBGGGames = onMemberRequest(async (req, res) => {
   const query = req.query.query;
   if (!query) {
     return res.status(400).send("Missing query");
@@ -145,7 +159,7 @@ export const searchBGGGames = onLoggedInRequest(async (req, res) => {
 /**
  * GET /getBGGGameDetails?id=XXXX or ?id=XXXX,YYYY,ZZZZ (up to 20, BGG's limit)
  */
-export const getBGGGameDetails = onLoggedInRequest(async (req, res) => {
+export const getBGGGameDetails = onMemberRequest(async (req, res) => {
   const id = req.query.id;
   if (!/^\d+(,\d+){0,19}$/.test(id)) {
     return res.status(400).send("Missing or invalid id");
