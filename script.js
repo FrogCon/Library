@@ -538,7 +538,7 @@ const BGG_SEARCH_URL =
 const BGG_DETAILS_URL =
   "https://getbgggamedetails-qj3gq57tma-uc.a.run.app";
 
-// Call one of our BGG functions, which only answer logged-in users
+// Call one of our BGG functions, which only answer members who are logged in
 async function fetchFromBGG(url) {
     const token = await auth.currentUser.getIdToken();
     return fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -557,6 +557,8 @@ async function getCollection() {
         statusDiv.textContent = '';
         return;
     }
+
+    if (!await ensureMember()) return;
 
     button.disabled = true; // One import at a time
     statusDiv.textContent = 'Fetching Library...';
@@ -648,10 +650,6 @@ async function importCollection(extractedData, fetchExpansions) {
     // 1) If confirmed, fetch user's Firestore games (via UID)
     statusDiv.innerHTML = 'Loading Library...';
   
-    if (!await ensureMember()) {
-        statusDiv.textContent = '';
-        return;
-    }
     const existingGames = await fetchUserGames();
 
     // 2) Find existing games that aren't in the collection
@@ -992,6 +990,8 @@ async function searchGames(button) {
         alert('Please enter a game to search for.');
         return;
     }
+
+    if (!await ensureMember()) return;
 
     try {
         const response = await fetchFromBGG(`${BGG_SEARCH_URL}?query=${encodeURIComponent(query)}`);

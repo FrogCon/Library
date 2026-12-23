@@ -99,7 +99,7 @@ Never put the token in this repo.
 
 **"Your selection was not saved."** Refresh and try again. If it keeps happening, check the rules in the Firebase console against `firestore.rules`.
 
-**Opening a function's address directly says "Please log in".** That's correct. The functions only answer people logged in to the site.
+**Opening a function's address directly says "Please log in".** That's correct. The functions only answer members who are logged in to the site.
 
 ## Letting new people join
 
